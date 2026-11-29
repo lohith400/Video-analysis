@@ -1,7 +1,7 @@
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from plate_fusion import Read, fuse, best_template
-from helmet_gate import gate, filter_persons
+from helmet_gate import gate
 
 
 def test_voting_beats_single_bad_reads():
