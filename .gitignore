@@ -85,3 +85,6 @@ backend/plate_dataset_train/
 vehicle1.5_no_models.zip
 
 
+
+# ── Reference Papers (large PDFs) ─────────────────────────────────────────
+papers/
