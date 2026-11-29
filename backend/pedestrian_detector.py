@@ -34,6 +34,10 @@ from geometry_utils import (
 )
 
 
+# COCO class ids of rideable vehicles detected alongside persons (used for rider exclusion)
+PEDESTRIAN_RIDE_CLASSES = {1: "bicycle", 3: "motorcycle"}
+
+
 class RawBox:
     def __init__(self, cls: int, track_id: int, bbox: Tuple[int, int, int, int]):
         self.cls = cls
@@ -242,6 +246,9 @@ class PedestrianDetector:
 
         # Unique Stable Pedestrians (Session totals)
         self.all_stable_pedestrians: Dict[int, str] = {}
+        # per person track: frames seen / frames it sat on a vehicle (majority-vote rider test)
+        self.track_obs: Dict[int, int] = {}
+        self.rider_hits: Dict[int, int] = {}
 
     def detect_and_track(
         self,
@@ -260,7 +267,7 @@ class PedestrianDetector:
             results = self.person_model.track(
                 frame,
                 persist=True,
-                classes=[0],
+                classes=[0] + list(PEDESTRIAN_RIDE_CLASSES),
                 tracker=config.TRACKER_CONFIG,
                 conf=config.PEDESTRIAN_CONF_THRESHOLD,
                 verbose=False,
@@ -278,11 +285,22 @@ class PedestrianDetector:
         boxes = results[0].boxes
         xyxy = boxes.xyxy.cpu().numpy()
         track_ids = boxes.id.cpu().numpy().astype(int)
+        cls_ids = boxes.cls.cpu().numpy().astype(int)
 
+        # The vehicle model (trained on high-mounted CCTV) misses close-up scooters in
+        # street-level video, and then their riders were counted as pedestrians. The COCO
+        # model already sees motorcycles/bicycles in the same forward pass: use those boxes
+        # for rider exclusion too.
+        vehicle_boxes = list(vehicle_boxes)
+        vehicle_classes = list(vehicle_classes or [""] * len(vehicle_boxes))
         raw_candidates: List[RawBox] = []
         for i in range(len(xyxy)):
             box = (int(xyxy[i][0]), int(xyxy[i][1]), int(xyxy[i][2]), int(xyxy[i][3]))
-            raw_candidates.append(RawBox(cls=0, track_id=track_ids[i], bbox=box))
+            if int(cls_ids[i]) == 0:
+                raw_candidates.append(RawBox(cls=0, track_id=track_ids[i], bbox=box))
+            else:
+                vehicle_boxes.append(box)
+                vehicle_classes.append(PEDESTRIAN_RIDE_CLASSES[int(cls_ids[i])])
 
         return self.filter_pedestrians(raw_candidates, vehicle_boxes, vehicle_classes, frame_shape=(h_frame, w_frame))
 
@@ -326,7 +344,9 @@ class PedestrianDetector:
                         is_rider = True
                         break
 
+                self.track_obs[tid] = self.track_obs.get(tid, 0) + 1
                 if is_rider:
+                    self.rider_hits[tid] = self.rider_hits.get(tid, 0) + 1
                     continue
 
                 # Increment track age
@@ -336,7 +356,11 @@ class PedestrianDetector:
                 valid_pedestrians.append(p)
 
                 # Register stable track in session registry once track age threshold reached
-                if self.track_ages[tid] >= config.MIN_PEDESTRIAN_TRACK_AGE:
+                # A rider whose vehicle box drops out for a few frames must not become a
+                # pedestrian; a pedestrian briefly overlapped by passing traffic must stay one.
+                rider_ratio = self.rider_hits.get(tid, 0) / self.track_obs[tid]
+                if (self.track_ages[tid] >= config.MIN_PEDESTRIAN_TRACK_AGE
+                        and rider_ratio < getattr(config, "PEDESTRIAN_MAX_RIDER_RATIO", 0.5)):
                     current_label = self.results.get(tid, "unknown")
                     self.all_stable_pedestrians[tid] = current_label
 
