@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import collections
 import statistics
-from typing import Dict, Tuple, TypedDict
+from typing import Dict, Optional, Sequence, Tuple, TypedDict
 
 
 class HasBBox(TypedDict):
@@ -220,3 +220,35 @@ class RollingMedianSmoother:
 
         counts = [c for _, c in self.buffer]
         return int(statistics.median(counts))
+
+
+def assign_plate_to_vehicle(
+    plate_box: Tuple[int, int, int, int],
+    vehicle_boxes: Sequence[Tuple[int, int, int, int]],
+    min_overlap: float = 0.40,
+    tie_tol: float = 0.05,
+) -> Optional[int]:
+    """Index of the vehicle that owns a detected plate, or None.
+
+    A plate is usually fully inside several boxes at once: a scooter's plate also lies
+    inside the box of the car or auto behind it. Taking the first box with the highest
+    overlap then hands the scooter's plate to the vehicle behind it. Among boxes whose
+    overlap is within `tie_tol` of the best, the front-most vehicle wins (largest bottom
+    y = closest to the camera), then the smallest box.
+    """
+    px1, py1, px2, py2 = plate_box
+    p_area = max(1, (px2 - px1) * (py2 - py1))
+    scored = []
+    for i, (vx1, vy1, vx2, vy2) in enumerate(vehicle_boxes):
+        iw = min(px2, vx2) - max(px1, vx1)
+        ih = min(py2, vy2) - max(py1, vy1)
+        if iw <= 0 or ih <= 0:
+            continue
+        ov = (iw * ih) / p_area
+        if ov >= min_overlap:
+            scored.append((ov, vy2, -(vx2 - vx1) * (vy2 - vy1), i))
+    if not scored:
+        return None
+    best = max(s[0] for s in scored)
+    close = [s for s in scored if s[0] >= best - tie_tol]
+    return max(close, key=lambda s: (s[1], s[2]))[3]

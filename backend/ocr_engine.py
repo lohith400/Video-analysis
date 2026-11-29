@@ -17,6 +17,7 @@ import numpy as np
 from detector import PlateDetector
 
 import config
+from geometry_utils import assign_plate_to_vehicle
 from plate_utils import (
     STD_PLATE_REGEX,
     BH_PLATE_REGEX,
@@ -164,24 +165,10 @@ class OCREngine:
                 if not self._plausible_plate_box(px1, py1, px2, py2):
                     continue
 
-                best_vehicle = None
-                best_overlap = 0.0
-                for v in vehicles:
-                    vx1, vy1, vx2, vy2 = v.bbox
-                    ix1, iy1 = max(px1, vx1), max(py1, vy1)
-                    ix2, iy2 = min(px2, vx2), min(py2, vy2)
-                    if ix2 <= ix1 or iy2 <= iy1:
-                        continue
-                    inter = (ix2 - ix1) * (iy2 - iy1)
-                    plate_area = max(1, (px2 - px1) * (py2 - py1))
-                    overlap = inter / plate_area
-                    if overlap > best_overlap:
-                        best_overlap = overlap
-                        best_vehicle = v
-
-                if best_vehicle is None or best_overlap < 0.40:
+                idx = assign_plate_to_vehicle((px1, py1, px2, py2), [v.bbox for v in vehicles])
+                if idx is None:
                     continue
-
+                best_vehicle = vehicles[idx]
                 matched_tracks.add(best_vehicle.track_id)
                 self._handle_plate(frame, best_vehicle.track_id, (px1, py1, px2, py2), det_conf)
 
@@ -268,6 +255,10 @@ class OCREngine:
                 if best is None or float(rconf[j]) > best[1]:
                     best = ((bx1, by1, bx2, by2), float(rconf[j]))
             if best is not None:
+                # the crop of a vehicle often contains the plate of the vehicle in front of it
+                owner = assign_plate_to_vehicle(best[0], [u.bbox for u in vehicles])
+                if owner is None or vehicles[owner].track_id != v.track_id:
+                    continue
                 self._handle_plate(frame, v.track_id, best[0], best[1])
 
     def _handle_plate(self, frame: np.ndarray, track_id: int, box: Tuple[int, int, int, int], det_conf: float) -> None:
