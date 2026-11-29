@@ -49,3 +49,18 @@ def test_gate_phantom_pillion_on_seat_rejected():
 def test_top_clipped_head_is_flagged():
     kept = gate([{"box": (644, 0, 765, 71), "conf": .71}], 1355, 1386, [(500, 0, 900, 900)], None)
     assert kept and kept[0]["clipped_top"]
+
+
+def test_helmet_imgsz_uses_training_size():
+    from helmet_gate import helmet_imgsz
+
+    class M:  # stands in for an Ultralytics YOLO object
+        ckpt = {"train_args": {"imgsz": 224}}
+
+    assert helmet_imgsz(M(), 1500, 900) == 224
+    assert helmet_imgsz(M(), 1500, 900, override=320) == 320
+
+    class NoCkpt:
+        ckpt = None
+
+    assert helmet_imgsz(NoCkpt(), 1000, 700) == 1024

@@ -96,3 +96,22 @@ def gate(clusters: List[dict], W: int, H: int, persons: Sequence[Box],
             best[key] = c
             out.append(c)
     return out
+
+
+def helmet_imgsz(model, H: int = 0, W: int = 0, override: Optional[int] = None) -> int:
+    """Inference size for the helmet model.
+
+    Use the size the model was trained at (`override` from config.HELMET_IMGSZ, else the checkpoint's
+    train_args.imgsz). The deployed helmet model was trained at 224 px; running it at
+    1280 px made it call a bare head (L3, purple-shirt rider) "With Helmet 0.27" instead
+    of "Without Helmet 0.75" at 224 px. Falls back to the old image-size rule.
+    """
+    size = override
+    if not size:
+        ckpt = getattr(model, "ckpt", None) or {}
+        size = (ckpt.get("train_args") or {}).get("imgsz")
+    if isinstance(size, (list, tuple)):
+        size = max(size)
+    if size:
+        return int(size)
+    return min(1280, ((max(H, W) + 31) // 32) * 32)
