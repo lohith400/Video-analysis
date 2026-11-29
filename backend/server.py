@@ -451,7 +451,10 @@ def _run_analysis(source, source_type: str) -> None:
         # ── Build overall-video summary when a FILE finishes naturally ──────
         # (not for live/RTSP, and not when manually stopped)
         if not is_live_source and not _stop_event.is_set():
-            # Use exact high-precision line crossing count for identical final summary
+            # Undo double counts from tracker ID switches: same class + same plate = same vehicle
+            if _ocr is not None:
+                for kept, removed in counter.merge_plate_duplicates(_ocr.get_all_plates()):
+                    print(f"[server] Track {removed} merged into {kept} (same plate)")
             final_counts = counter.get_counts()
 
             # 1. Recognized Plates
