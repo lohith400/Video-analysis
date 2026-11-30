@@ -11,7 +11,10 @@ import SessionReportView from "../components/SessionReportView";
 import PedestrianDemographics from "../components/PedestrianDemographics";
 import { AreaChart, Area, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { api, wsUrlWithAuth } from "../api";
-import { buildReport, downloadText, reportToCsv } from "../lib/data";
+import { buildReport, downloadText, hasPlate, reportToCsv } from "../lib/data";
+import { saveSession } from "../lib/history";
+import { runCommand, useCommand, useHotkeys } from "../hooks/useHotkeys";
+import { useToast } from "../components/Toaster";
 const RECONNECT_DELAY_MS = 3000;
 const MAX_RECONNECTS     = 10;
 
@@ -137,6 +140,7 @@ const mapVehicleCounts = (backendCounts) => {
 // ── Main Page Component ───────────────────────────────────────────────────
 export default function LiveAnalysis() {
   const navigate = useNavigate();
+  const { toast } = useToast();
 
   const [frameData,       setFrameData]       = useState(null);
   const [fps,             setFps]             = useState(null);
@@ -317,7 +321,12 @@ export default function LiveAnalysis() {
   };
 
   const handleStop = async () => {
-    try { await api.post(`/stop`); } catch { /* fail silently */ }
+    try {
+      await api.post(`/stop`);
+      toast({ title: "Analysis stopped", description: "The pipeline was stopped and the dashboard cleared.", tone: "info" });
+    } catch {
+      toast({ title: "Could not stop the analysis", description: "The backend did not respond. Check that server.py is running.", tone: "error" });
+    }
     wsRef.current?.close();
     setFrameData(null); 
     setCounts({}); 
@@ -346,6 +355,7 @@ export default function LiveAnalysis() {
       generatedAt: videoSummary?.generatedAt,
     });
     downloadText(`iris_traffic_report_${Date.now()}.csv`, reportToCsv(report));
+    toast({ title: "CSV exported", description: `${report.counts.total} vehicles, ${report.plates.length} plates, ${report.violations.length} violations.`, tone: "success" });
   };
 
   const formatDuration = (sec) => {
@@ -377,6 +387,86 @@ export default function LiveAnalysis() {
     plates: videoSummary?.plates || plates || [],
     twoWheelers: videoSummary?.two_wheeler_statuses || twoWheelerStatuses || [],
     perVehicle: videoSummary?.per_vehicle || []
+  };
+
+  // ── Notifications + session history ────────────────────────────────────
+  const seenViolations = useRef(null);
+  useEffect(() => {
+    const keys = violations.map((v) => `${v.track_id}|${v.violation_type}`);
+    if (seenViolations.current === null || !videoProcessing) {
+      // first load or finished run: remember silently (live streams use the alert banner)
+      seenViolations.current = new Set([...(seenViolations.current || []), ...keys]);
+      return;
+    }
+    violations.forEach((v, i) => {
+      if (seenViolations.current.has(keys[i])) return;
+      seenViolations.current.add(keys[i]);
+      toast({
+        tone: "warning",
+        title: v.violation_type === "no_helmet_pillion" ? "Pillion without helmet" : "Rider without helmet",
+        description: `Track #${v.track_id}${hasPlate(v.plate) ? ` · ${v.plate}` : " · plate not read yet"}`,
+        duration: 6000,
+      });
+    });
+  }, [violations, videoProcessing, toast]);
+
+  // Save + announce each finished video exactly once (the backend re-sends the summary on every message)
+  const savedRunRef = useRef(false);
+  useEffect(() => {
+    if (videoProcessing) savedRunRef.current = false;
+  }, [videoProcessing]);
+  useEffect(() => {
+    if (!videoSummary || videoProcessing || savedRunRef.current) return;
+    savedRunRef.current = true;
+    const report = {
+      generatedAt: videoSummary.generatedAt || new Date().toISOString(),
+      vehicleCounts: videoSummary.counts || {},
+      humans: videoSummary.pedestrians || {},
+      plates: videoSummary.plates || [],
+      twoWheelers: videoSummary.two_wheeler_statuses || [],
+      perVehicle: videoSummary.per_vehicle || [],
+    };
+    if (!saveSession(report, { source: "video" }).saved) return; // already saved (e.g. page reopened)
+    toast({
+      tone: "success",
+      title: "Session complete",
+      description: `Final report ready: ${report.vehicleCounts.total || 0} vehicles. Saved to Recent sessions in Analytics.`,
+      duration: 7000,
+    });
+  }, [videoSummary, videoProcessing, toast]);
+
+  // ── Keyboard shortcuts + command palette actions ────────────────────────
+  const toggleReport = () => setActiveTabMode((m) => (m === "report" || (m === "auto" && showSummary) ? "live" : "report"));
+  useHotkeys({
+    " ": () => isActive && togglePause(),
+    f: () => runCommand("fullscreen"),
+    s: () => runCommand("snapshot"),
+    e: () => canExport && handleExportCSV(),
+    r: toggleReport,
+    0: () => runCommand("zoomreset"),
+  });
+  useCommand({
+    export: () => (canExport ? handleExportCSV() : toast({ title: "Nothing to export yet", tone: "warning" })),
+    pause: () => isActive && togglePause(),
+    report: () => setActiveTabMode("report"),
+    stop: () => wsStatus === "open" && handleStop(),
+  });
+
+  // ── Swipe between Real-time and Report on touch screens ─────────────────
+  const swipe = useRef(null);
+  const swipeHandlers = {
+    onTouchStart: (e) => {
+      const t = e.touches[0];
+      swipe.current = { x: t.clientX, y: t.clientY };
+    },
+    onTouchEnd: (e) => {
+      if (!swipe.current) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - swipe.current.x;
+      const dy = t.clientY - swipe.current.y;
+      swipe.current = null;
+      if (Math.abs(dx) > 70 && Math.abs(dy) < 50) setActiveTabMode(dx < 0 ? "report" : "live");
+    },
   };
 
   return (
@@ -542,7 +632,7 @@ export default function LiveAnalysis() {
           </div>
 
           {/* RIGHT COLUMN: Stats & Controls (40% / 4 Cols) */}
-          <div className="lg:col-span-4 flex flex-col gap-4">
+          <div className="lg:col-span-4 flex flex-col gap-4" {...swipeHandlers}>
 
             {/* Mode Switcher Pill: Real-Time vs Session Report */}
             <div className="flex rounded-xl p-1 bg-white/60 border border-sky-border/40 shadow-inner">
@@ -658,6 +748,7 @@ export default function LiveAnalysis() {
               <div className="flex gap-2 font-heading font-bold text-xs uppercase">
                 <button
                   onClick={togglePause}
+                  title="Pause / resume the dashboard (Space)"
                   disabled={!isActive}
                   className={`flex-1 py-2.5 rounded-xl border flex items-center justify-center gap-1.5 tracking-wide select-none transition-all duration-300 ${
                     isActive
@@ -679,6 +770,7 @@ export default function LiveAnalysis() {
                 </button>
                 <button
                   onClick={handleExportCSV}
+                  title="Export session CSV (E)"
                   disabled={!canExport}
                   className={`flex-1 py-2.5 rounded-xl border flex items-center justify-center gap-1.5 tracking-wide select-none transition-all duration-300 ${
                     canExport
@@ -691,6 +783,7 @@ export default function LiveAnalysis() {
                 </button>
                 <button
                   onClick={handleStop}
+                  title="Stop the analysis"
                   disabled={wsStatus !== "open"}
                   className={`flex-1 py-2.5 rounded-xl border flex items-center justify-center gap-1.5 tracking-wide select-none transition-all duration-300 ${
                     wsStatus === "open"

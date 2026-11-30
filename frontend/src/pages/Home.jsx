@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { useToast } from "../components/Toaster";
 import { motion, AnimatePresence } from "framer-motion";
 import { Video, Image as ImageIcon, Tv, Upload, Check, Camera, ShieldAlert, Sparkles, RefreshCw } from "lucide-react";
 
@@ -109,6 +110,11 @@ export default function Home() {
   const [videoFile, setVideoFile] = useState(null);
   const [videoDragging, setVideoDragging] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
+  const [uploadStats, setUploadStats] = useState(null); // { speed: bytes/s, eta: s }
+  const uploadStart = useRef(0);
+  const [pageDrag, setPageDrag] = useState(false);
+  const dragDepth = useRef(0);
+  const { toast } = useToast();
   const [videoUploading, setVideoUploading] = useState(false);
   const [videoError, setVideoError] = useState("");
   const videoInputRef = useRef();
@@ -174,13 +180,23 @@ export default function Home() {
   const handleAnalyseVideo = async () => {
     if (!videoFile) return;
     setVideoUploading(true);
+    uploadStart.current = 0;
+    setUploadStats(null);
     setVideoError("");
     const form = new FormData();
     form.append("file", videoFile);
     try {
       await api.post(`/upload`, form, {
         headers: { "Content-Type": "multipart/form-data" },
-        onUploadProgress: (e) => setVideoProgress(Math.round((e.loaded / e.total) * 100)),
+        onUploadProgress: (e) => {
+          if (!uploadStart.current) uploadStart.current = performance.now();
+          setVideoProgress(Math.round((e.loaded / e.total) * 100));
+          const secs = (performance.now() - uploadStart.current) / 1000;
+          if (secs > 0.3) {
+            const speed = e.loaded / secs;
+            setUploadStats({ speed, eta: Math.max(0, (e.total - e.loaded) / speed) });
+          }
+        },
       });
       navigate("/live");
     } catch {
@@ -253,7 +269,52 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-[calc(100vh-69px)] flex flex-col justify-between py-10 px-6 font-sans relative overflow-hidden bg-sky-lightest">
+    <div
+      className="min-h-[calc(100vh-69px)] flex flex-col justify-between py-10 px-6 font-sans relative overflow-hidden bg-sky-lightest"
+      onDragEnter={(e) => {
+        if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+        dragDepth.current += 1;
+        setPageDrag(true);
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setPageDrag(false);
+      }}
+      onDrop={(e) => {
+        dragDepth.current = 0;
+        setPageDrag(false);
+        if (e.defaultPrevented) return; // an upload card already handled this drop
+        e.preventDefault();
+        const f = e.dataTransfer.files?.[0];
+        if (!f) return;
+        if (f.type.startsWith("video/")) {
+          handleVideoFile(f);
+          toast({ title: "Video ready", description: `${f.name} — press Initialize Analysis to start.`, tone: "success" });
+        } else if (f.type.startsWith("image/")) {
+          handleImageFile(f);
+          toast({ title: "Image ready", description: `${f.name} — press Perform Still Scan to start.`, tone: "success" });
+        } else {
+          toast({ title: "Unsupported file", description: "Drop a video (MP4/AVI/MOV) or an image (JPG/PNG).", tone: "error" });
+        }
+      }}
+    >
+      <AnimatePresence>
+        {pageDrag && (
+          <motion.div
+            className="fixed inset-0 z-[80] flex items-center justify-center bg-sky-lightest/70 backdrop-blur-md p-8 pointer-events-none"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <div className="w-full max-w-2xl h-72 rounded-3xl border-2 border-dashed border-sky-default bg-white/70 flex flex-col items-center justify-center gap-3 shadow-2xl shadow-sky-default/20">
+              <Upload className="w-10 h-10 text-sky-default animate-bounce" />
+              <p className="font-heading font-extrabold text-lg uppercase tracking-wide text-sky-dark">Drop to analyse</p>
+              <p className="font-mono text-[11px] text-sky-dark/60">Video → Upload Video Feed · Image → Analyse Still Frame</p>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       
       {/* Background visual details */}
       <div className="absolute top-0 right-0 w-[500px] h-[500px] rounded-full bg-sky-surface/10 blur-[120px] pointer-events-none" />
@@ -372,6 +433,12 @@ export default function Home() {
                   <div className="h-1.5 rounded-full overflow-hidden bg-sky-surface border border-sky-border/40">
                     <motion.div className="h-full bg-gradient-to-r from-sky-light to-sky-default rounded-full" style={{ width: `${videoProgress}%` }} />
                   </div>
+                  {uploadStats && (
+                    <div className="mt-1 flex justify-between text-[9px] font-mono font-bold text-sky-dark/50">
+                      <span>{(uploadStats.speed / 1e6).toFixed(1)} MB/s</span>
+                      <span>{videoProgress < 100 ? `~${Math.ceil(uploadStats.eta)}s left` : "starting pipeline…"}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

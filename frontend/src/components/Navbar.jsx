@@ -1,7 +1,37 @@
 import { NavLink } from "react-router-dom";
 import { motion } from "framer-motion";
+import { Search } from "lucide-react";
+import { useBackendHealth } from "../hooks/useBackendHealth";
+import { MOD } from "../lib/shortcuts";
 
-export default function Navbar() {
+function BackendPill() {
+  const { status, data } = useBackendHealth();
+  const view =
+    status === "online"
+      ? data?.analysis_running
+        ? { dot: "bg-emerald-500 live-pulse", text: "Pipeline running", cls: "text-emerald-700" }
+        : { dot: "bg-emerald-500", text: "Backend online", cls: "text-emerald-700" }
+      : status === "offline"
+        ? { dot: "bg-red-500", text: "Backend offline", cls: "text-red-600" }
+        : { dot: "bg-sky-border", text: "Connecting…", cls: "text-sky-dark/60" };
+  const title =
+    status === "online"
+      ? `Device: ${String(data?.device || "?").toUpperCase()} · Models: ${data?.models_loaded ? "loaded" : "load on first run"} · OCR: ${data?.ocr_available ? "ready" : "starts on first run"}`
+      : status === "offline"
+        ? "Start the backend: cd backend && python server.py"
+        : "Checking the backend";
+  return (
+    <span
+      title={title}
+      className={`hidden lg:inline-flex items-center gap-2 rounded-full border border-sky-border/40 bg-white/70 px-3 py-1.5 font-heading text-[10px] font-extrabold uppercase tracking-wider ${view.cls}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${view.dot}`} />
+      {view.text}
+    </span>
+  );
+}
+
+export default function Navbar({ onOpenPalette }) {
   const links = [
     { to: "/", label: "Upload Control" },
     { to: "/live", label: "Live Command Center" },
@@ -26,6 +56,8 @@ export default function Navbar() {
           </div>
         </div>
 
+        <div className="flex items-center gap-3">
+        <BackendPill />
         {/* Right Nav Links with framer-motion sliding layout indicator */}
         <div className="flex items-center gap-1.5 p-1 bg-sky-surface/30 border border-sky-border/30 rounded-full">
           {links.map(({ to, label }) => (
@@ -55,6 +87,16 @@ export default function Navbar() {
               )}
             </NavLink>
           ))}
+        </div>
+        <button
+          type="button"
+          onClick={onOpenPalette}
+          className="hidden sm:inline-flex items-center gap-2 rounded-full border border-sky-border/40 bg-white/70 px-3 py-1.5 text-[10px] font-heading font-extrabold uppercase tracking-wider text-sky-dark/60 transition-all duration-300 hover:border-sky-default hover:text-sky-default"
+          aria-label="Open command palette"
+        >
+          <Search className="h-3.5 w-3.5" aria-hidden />
+          <span className="rounded-md border border-sky-border/60 bg-white px-1.5 py-0.5 font-mono text-[9px] text-sky-dark">{MOD} K</span>
+        </button>
         </div>
       </div>
     </nav>

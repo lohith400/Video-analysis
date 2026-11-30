@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useToast } from "./Toaster";
 import { motion, AnimatePresence } from "framer-motion";
 import { CreditCard, Eye, Clock, ShieldCheck, CheckCircle, Search, Download } from "lucide-react";
 
@@ -39,6 +40,16 @@ function getConfidenceScore(p) {
 }
 
 export default function PlateTable({ plates = [] }) {
+  const { toast } = useToast();
+  const copyPlate = async (plate) => {
+    try {
+      await navigator.clipboard.writeText(plate);
+      toast({ title: "Plate copied", description: plate, tone: "success", duration: 2500 });
+    } catch {
+      toast({ title: "Copy failed", description: "Your browser blocked clipboard access.", tone: "error" });
+    }
+  };
+
   const [searchTerm, setSearchTerm] = useState("");
 
   const filteredPlates = useMemo(() => {
@@ -198,11 +209,16 @@ export default function PlateTable({ plates = [] }) {
                             <span>IND</span>
                           </div>
                           {/* License Plate String */}
-                          <div className={`px-2 py-0.5 font-bold tracking-widest text-gray-900 ${
-                            isNewest ? "text-sky-default animate-pulse" : ""
-                          }`}>
+                          <button
+                            type="button"
+                            onClick={() => copyPlate(p.plate)}
+                            title="Click to copy"
+                            className={`px-2 py-0.5 font-bold tracking-widest text-gray-900 hover:text-sky-default transition-colors cursor-copy ${
+                              isNewest ? "text-sky-default animate-pulse" : ""
+                            }`}
+                          >
                             {p.plate}
-                          </div>
+                          </button>
                         </div>
                       </div>
 

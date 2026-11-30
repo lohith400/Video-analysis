@@ -1,8 +1,139 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
+import { Camera as CameraIcon, Maximize2, Minimize2, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { useCommand } from "../hooks/useHotkeys";
+import { useToast } from "./Toaster";
 import { confidencePct } from "../lib/data";
 import { Camera, Cpu, Activity, Wifi, ShieldCheck, Zap } from "lucide-react";
 
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 5;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/** Wheel / pinch zoom, drag pan, double-click fullscreen, snapshot. */
+function useVideoGestures(rootRef, viewRef, hasFrame) {
+  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const [fullscreen, setFullscreen] = useState(false);
+  const pointers = useRef(new Map());
+  const pinch = useRef(null);
+  const drag = useRef(null);
+
+  const zoomAt = useCallback((factor, cx, cy) => {
+    setView((v) => {
+      const zoom = clamp(v.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+      if (zoom === MIN_ZOOM) return { zoom: 1, x: 0, y: 0 };
+      // keep the point under the cursor fixed while zooming
+      const k = zoom / v.zoom;
+      return { zoom, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k };
+    });
+  }, []);
+
+  const reset = useCallback(() => setView({ zoom: 1, x: 0, y: 0 }), []);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else el.requestFullscreen?.();
+  }, [rootRef]);
+
+  useEffect(() => {
+    const on = () => setFullscreen(document.fullscreenElement === rootRef.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, [rootRef]);
+
+  // non-passive wheel listener so the page does not scroll while zooming the video
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      zoomAt(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+    // the video element only exists once frames arrive, so re-attach then
+  }, [viewRef, zoomAt, hasFrame]);
+
+  const handlers = {
+    onPointerDown: (e) => {
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      if (pointers.current.size === 2) {
+        const [a, b] = [...pointers.current.values()];
+        pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) };
+        drag.current = null;
+      } else {
+        drag.current = { x: e.clientX, y: e.clientY };
+      }
+    },
+    onPointerMove: (e) => {
+      if (!pointers.current.has(e.pointerId)) return;
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch.current && pointers.current.size === 2) {
+        const [a, b] = [...pointers.current.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        const r = viewRef.current.getBoundingClientRect();
+        zoomAt(dist / pinch.current.dist, (a.x + b.x) / 2 - r.left - r.width / 2, (a.y + b.y) / 2 - r.top - r.height / 2);
+        pinch.current.dist = dist;
+      } else if (drag.current) {
+        const dx = e.clientX - drag.current.x;
+        const dy = e.clientY - drag.current.y;
+        drag.current = { x: e.clientX, y: e.clientY };
+        setView((v) => (v.zoom > 1 ? { ...v, x: v.x + dx, y: v.y + dy } : v));
+      }
+    },
+    onPointerUp: (e) => {
+      pointers.current.delete(e.pointerId);
+      if (pointers.current.size < 2) pinch.current = null;
+      if (pointers.current.size === 0) drag.current = null;
+    },
+    onDoubleClick: toggleFullscreen,
+  };
+  handlers.onPointerCancel = handlers.onPointerUp;
+
+  return { view, fullscreen, handlers, zoomAt, reset, toggleFullscreen };
+}
+
+function ToolButton({ label, onClick, children, disabled }) {
+  return (
+    <button
+      type="button"
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      disabled={disabled}
+      className="flex h-8 w-8 items-center justify-center rounded-xl text-sky-dark transition-all duration-200 hover:bg-sky-default hover:text-white disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-sky-dark"
+    >
+      {children}
+    </button>
+  );
+}
+
 export default function VideoFeed({ frameData, fps, source, isActive, plates = [] }) {
+  const rootRef = useRef(null);
+  const viewRef = useRef(null);
+  const { toast } = useToast();
+  const { view, fullscreen, handlers, zoomAt, reset, toggleFullscreen } = useVideoGestures(rootRef, viewRef, !!frameData);
+
+  const snapshot = useCallback(() => {
+    if (!frameData) {
+      toast({ title: "No frame yet", description: "Start an analysis to capture a snapshot.", tone: "warning" });
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = `data:image/jpeg;base64,${frameData}`;
+    a.download = `iris_frame_${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast({ title: "Snapshot saved", description: "The annotated frame was downloaded as a JPG.", tone: "success" });
+  }, [frameData, toast]);
+
+  useCommand({ fullscreen: toggleFullscreen, snapshot, zoomreset: reset });
+
   // Average OCR confidence of the plates read so far (real values from the backend)
   const confs = plates.map((p) => confidencePct(typeof p === "object" ? p.confidence : null)).filter((c) => c !== null);
   const avgConfidence = confs.length ? Math.round((confs.reduce((a, c) => a + c, 0) / confs.length) * 10) / 10 : 0;
@@ -10,7 +141,8 @@ export default function VideoFeed({ frameData, fps, source, isActive, plates = [
 
   return (
     <div
-      className="relative rounded-2xl overflow-hidden glass-card select-none group"
+      ref={rootRef}
+      className={`relative rounded-2xl overflow-hidden glass-card select-none group ${fullscreen ? "!rounded-none" : ""}`}
       style={{
         backgroundColor: "#F0F9FF",
         border: isActive ? "2px solid #0284C7" : "1px solid #BAE6FD",
@@ -44,11 +176,19 @@ export default function VideoFeed({ frameData, fps, source, isActive, plates = [
       )}
 
       {frameData ? (
-        <img
-          src={`data:image/jpeg;base64,${frameData}`}
-          alt="Live feed"
-          className="w-full h-full object-contain bg-slate-950"
-        />
+        <div
+          ref={viewRef}
+          {...handlers}
+          className={`w-full h-full overflow-hidden bg-slate-950 touch-none ${view.zoom > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"}`}
+        >
+          <img
+            src={`data:image/jpeg;base64,${frameData}`}
+            alt="Annotated live feed from the analysis pipeline"
+            draggable={false}
+            className="w-full h-full object-contain will-change-transform"
+            style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transition: view.zoom === 1 ? "transform 0.2s ease-out" : "none" }}
+          />
+        </div>
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center gap-4 bg-sky-surface/20 relative">
           {/* Radar background grid scanning lines effect */}
@@ -192,6 +332,32 @@ export default function VideoFeed({ frameData, fps, source, isActive, plates = [
             </div>
           </div>
         </>
+      )}
+      {/* Video toolbar (zoom, snapshot, fullscreen) */}
+      {frameData && (
+        <div className="absolute right-5 top-1/2 z-20 flex -translate-y-1/2 flex-col gap-1 rounded-2xl border border-sky-border/40 bg-white/85 p-1 shadow-md backdrop-blur-md opacity-100 transition-opacity duration-300 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+          <ToolButton label="Zoom in" onClick={() => zoomAt(1.4, 0, 0)} disabled={view.zoom >= MAX_ZOOM}>
+            <ZoomIn className="h-4 w-4" />
+          </ToolButton>
+          <ToolButton label="Zoom out" onClick={() => zoomAt(1 / 1.4, 0, 0)} disabled={view.zoom <= MIN_ZOOM}>
+            <ZoomOut className="h-4 w-4" />
+          </ToolButton>
+          <ToolButton label="Reset zoom (0)" onClick={reset} disabled={view.zoom === 1}>
+            <RotateCcw className="h-4 w-4" />
+          </ToolButton>
+          <span className="mx-1.5 my-0.5 h-px bg-sky-border/60" />
+          <ToolButton label="Save snapshot (S)" onClick={snapshot}>
+            <CameraIcon className="h-4 w-4" />
+          </ToolButton>
+          <ToolButton label={fullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"} onClick={toggleFullscreen}>
+            {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </ToolButton>
+        </div>
+      )}
+      {view.zoom > 1 && (
+        <span className="absolute left-1/2 top-5 z-20 -translate-x-1/2 rounded-full bg-sky-dark/80 px-2.5 py-1 font-mono text-[10px] font-bold text-white">
+          {view.zoom.toFixed(1)}×
+        </span>
       )}
     </div>
   );

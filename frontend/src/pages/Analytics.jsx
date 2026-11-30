@@ -10,6 +10,9 @@ import TwoWheelerSafetyTable from "../components/TwoWheelerSafetyTable";
 import PedestrianDemographics from "../components/PedestrianDemographics";
 import CrossingVehiclesTable from "../components/CrossingVehiclesTable";
 import { parseTrafficLogCSV, parseAnalyticsRows } from "../utils/csvReportParser";
+import { loadHistory, removeSession } from "../lib/history";
+import { useToast } from "../components/Toaster";
+import { History, Trash2 } from "lucide-react";
 
 // ── Stylized Roadmap SVG Background for Coming Soon Map ──────────────────────
 function StylizedMapPlaceholder() {
@@ -47,6 +50,14 @@ export default function Analytics() {
   const [sessionReport, setSessionReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [history, setHistory] = useState(() => loadHistory());
+  const { toast } = useToast();
+  const openSession = (entry) => {
+    setSessionReport(entry.report);
+    setCustomFileLoaded(true);
+    setActiveTab("sessionReport");
+    toast({ title: "Session opened", description: `Report from ${new Date(entry.report.generatedAt || entry.savedAt).toLocaleString()}`, tone: "info", duration: 3000 });
+  };
   const [activeTab, setActiveTab] = useState("sessionReport");
   const [exporting, setExporting] = useState(false);
   const [exportComplete, setExportComplete] = useState(false);
@@ -188,6 +199,7 @@ export default function Analytics() {
     { id: "demographics", label: "Pedestrian Demographics", icon: Users, count: totalPedestrians },
     { id: "crossing", label: "Itemized Crossing Log", icon: Compass, count: sessionReport?.perVehicle?.length },
     { id: "rawCsv", label: "Raw Snapshot Ledger", icon: FileText, count: csvData.length },
+    { id: "history", label: "Recent Sessions", icon: History, count: history.length || null },
     { id: "spatialMap", label: "Spatial Mapping", icon: Map }
   ];
 
@@ -344,6 +356,63 @@ export default function Analytics() {
                       <p className="font-heading font-bold text-sm uppercase">No session report available</p>
                       <p className="text-xs font-mono mt-1">Upload a traffic_log.csv or run an analysis video to generate report.</p>
                     </div>
+                  )}
+                </motion.div>
+              )}
+
+              {/* RECENT SESSIONS (saved in this browser) */}
+              {activeTab === "history" && (
+                <motion.div
+                  key="history"
+                  initial={{ opacity: 0, x: 10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -10 }}
+                  transition={{ duration: 0.25 }}
+                  className="glass-card rounded-2xl p-5 flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-heading font-extrabold text-xs uppercase tracking-wider text-sky-dark flex items-center gap-2">
+                      <History className="w-4 h-4 text-sky-default" /> Recent Sessions
+                    </h3>
+                    <span className="font-mono text-[9px] font-bold text-sky-dark/50 uppercase">Saved in this browser · last 15</span>
+                  </div>
+                  {history.length === 0 ? (
+                    <div className="py-10 text-center text-sky-dark/50">
+                      <p className="font-heading font-bold text-sm uppercase">No saved sessions yet</p>
+                      <p className="text-xs font-mono mt-1">Every finished video analysis is saved here automatically.</p>
+                    </div>
+                  ) : (
+                    <ul className="flex flex-col gap-2">
+                      {history.map((entry) => {
+                        const r = entry.report || {};
+                        const c = r.vehicleCounts || {};
+                        const viol = (r.twoWheelers || []).filter((t) => t.has_violation || String(t.verdict || "").toUpperCase().includes("VIOLATION")).length;
+                        return (
+                          <li key={entry.id} className="group flex items-center gap-3 rounded-xl border border-sky-border/40 bg-white/60 px-4 py-3 transition-all duration-300 hover:border-sky-default hover:shadow-md hover:shadow-sky-default/10">
+                            <button type="button" onClick={() => openSession(entry)} className="flex-1 text-left">
+                              <span className="block font-heading font-extrabold text-xs text-sky-dark">
+                                {new Date(r.generatedAt || entry.savedAt).toLocaleString()}
+                              </span>
+                              <span className="mt-1 flex flex-wrap gap-2 font-mono text-[10px] font-bold text-sky-dark/60">
+                                <span className="rounded-md bg-sky-surface/40 px-1.5 py-0.5">{c.total || 0} vehicles</span>
+                                <span className="rounded-md bg-sky-surface/40 px-1.5 py-0.5">{(r.plates || []).length} plates</span>
+                                <span className={`rounded-md px-1.5 py-0.5 ${viol ? "bg-red-50 text-red-600" : "bg-emerald-50 text-emerald-700"}`}>{viol} violations</span>
+                                <span className="rounded-md bg-sky-surface/40 px-1.5 py-0.5">{(r.humans || {}).total || 0} pedestrians</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHistory(removeSession(entry.id))}
+                              className="rounded-lg p-2 text-sky-dark/30 opacity-0 transition-all group-hover:opacity-100 hover:bg-red-50 hover:text-red-500 focus:opacity-100"
+                              aria-label="Delete saved session"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   )}
                 </motion.div>
               )}
