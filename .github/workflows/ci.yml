@@ -41,7 +41,7 @@ jobs:
         run: pytest test_traffic_counter.py test_plate_utils.py test_helmet_logic.py test_geometry_utils.py -v
 
   frontend:
-    name: Frontend ΓÇö build check
+    name: Frontend - lint, tests, build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -58,6 +58,12 @@ jobs:
         # --ignore-scripts prevents esbuild's postinstall script from attempting
         # to spawn cmd.exe on Linux, while allowing @esbuild/linux-x64 native binary.
         run: rm -f package-lock.json && npm install --ignore-scripts
+
+      - name: Lint
+        run: node node_modules/eslint/bin/eslint.js src --max-warnings 0
+
+      - name: Unit tests
+        run: node node_modules/vitest/vitest.mjs run
 
       - name: Build
         # Directly execute Vite via Node to bypass npm/npx Windows binary wrapper
