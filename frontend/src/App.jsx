@@ -1,23 +1,34 @@
-import { Routes, Route } from "react-router-dom";
-import Home from "./pages/Home";
-import LiveAnalysis from "./pages/LiveAnalysis";
+import { Link, Route, Routes } from "react-router-dom";
+import AppShell from "./components/layout/AppShell";
+import NewAnalysis from "./pages/NewAnalysis";
+import LiveMonitor from "./pages/LiveMonitor";
 import Analytics from "./pages/Analytics";
-import Navbar from "./components/Navbar";
-import Footer from "./components/Footer";
+import { EmptyState } from "./components/ui";
 
-export default function App() {
+function NotFound() {
   return (
-    <div className="min-h-screen flex flex-col" style={{ backgroundColor: "#F0F9FF" }}>
-      <Navbar />
-      <div className="flex-1">
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/live" element={<LiveAnalysis />} />
-          <Route path="/analytics" element={<Analytics />} />
-        </Routes>
-      </div>
-      <Footer />
-    </div>
+    <EmptyState
+      title="Page not found"
+      action={
+        <Link to="/" className="text-sm font-medium text-sky-700 hover:underline">
+          Go to New analysis
+        </Link>
+      }
+    >
+      The address you opened does not exist.
+    </EmptyState>
   );
 }
 
+export default function App() {
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<NewAnalysis />} />
+        <Route path="live" element={<LiveMonitor />} />
+        <Route path="analytics" element={<Analytics />} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}
