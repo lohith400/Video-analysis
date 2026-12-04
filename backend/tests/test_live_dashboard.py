@@ -111,3 +111,56 @@ def test_payload_json_handles_numpy_values():
 
     payload = {"active_violation_ids": [np.int64(5)], "box": np.array([1, 2]), "conf": np.float32(0.5)}
     assert json.loads(json.dumps(payload, default=json_default)) == {"active_violation_ids": [5], "box": [1, 2], "conf": 0.5}
+
+
+# ── Helmet vote verification ──────────────────────────────────────────────
+
+def _checker():
+    from helmet_checker import HelmetChecker
+
+    hc = HelmetChecker.__new__(HelmetChecker)  # skip model loading
+    import threading
+
+    hc._lock = threading.Lock()
+    hc.all_two_wheeler_statuses, hc.active_violations, hc.all_time_violations = {}, {}, {}
+    hc.violation_history, hc.attempts, hc.pending_futures, hc.votes = set(), {}, {}, {}
+    return hc
+
+
+def _res(tid, rider, pillion="none", conf=0.9):
+    return {"track_id": tid, "rider_status": rider, "pillion_status": pillion, "rider_conf": conf,
+            "pillion_conf": conf, "plate": "UNKNOWN", "timestamp": "t", "head_boxes": [(0, 0, 5, 5), (6, 0, 9, 5)]}
+
+
+def test_single_no_helmet_frame_is_not_a_violation():
+    hc = _checker()
+    for r in ["helmet", "no_helmet", "helmet", "helmet"]:
+        hc._record_vote(_res(1, r))
+    st = hc.all_two_wheeler_statuses[1]
+    assert st["rider_helmet"] == "helmet" and not st["has_violation"]
+    assert st["verification"]["state"] == "verified"
+    assert hc.get_all_violations() == []
+
+
+def test_consistent_no_helmet_becomes_violation_with_votes():
+    hc = _checker()
+    for r in ["no_helmet", "no_helmet", "helmet", "no_helmet"]:
+        hc._record_vote(_res(2, r))
+    v = hc.get_all_violations()
+    assert len(v) == 1 and v[0]["role"] == "Rider" and v[0]["votes"] == {"helmet": 1, "no_helmet": 3}
+
+
+def test_too_few_checks_stay_unverified_and_low_conf_does_not_vote():
+    hc = _checker()
+    hc._record_vote(_res(3, "no_helmet"))
+    hc._record_vote(_res(3, "no_helmet", conf=0.1))
+    st = hc.all_two_wheeler_statuses[3]
+    assert st["rider_helmet"] == "unknown" and st["verification"]["state"] == "checking"
+
+
+def test_pillion_needs_repeated_presence():
+    hc = _checker()
+    hc._record_vote(_res(4, "helmet", "no_helmet"))
+    for _ in range(4):
+        hc._record_vote(_res(4, "helmet"))
+    assert hc.all_two_wheeler_statuses[4]["pillion_helmet"] == "none"  # seen once in 5 checks

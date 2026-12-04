@@ -29,6 +29,19 @@ function HeadChip({ role, state }) {
   );
 }
 
+function VerifyTag({ v }) {
+  if (!v) return null;
+  const verified = v.state === "verified";
+  return (
+    <span
+      title={`${v.checks || 0} helmet checks`}
+      className={`whitespace-nowrap rounded-md px-1.5 py-0.5 text-[9px] font-semibold ${verified ? "bg-sky/10 text-sky" : "bg-amber-500/10 text-amber-700"}`}
+    >
+      {verified ? `✓ Verified · ${v.checks}` : `Checking · ${v.checks || 0}/3`}
+    </span>
+  );
+}
+
 /** Helmet compliance: summary, violation evidence cards, and the latest checked riders. */
 export default function HelmetPanel({ twoWheelers = [], violations = [], activeIds = [] }) {
   const s = useMemo(() => helmetSummary(twoWheelers), [twoWheelers]);
@@ -40,13 +53,13 @@ export default function HelmetPanel({ twoWheelers = [], violations = [], activeI
     <Panel
       icon="🪖"
       title="Helmet compliance"
-      subtitle="Rider and pillion check on every two-wheeler"
+      subtitle="Counted two-wheelers only · a verdict needs at least 3 agreeing checks"
       right={
         <CountBadge value={viols.length ? `${viols.length} violation${viols.length > 1 ? "s" : ""}` : "No violations"} tone={viols.length ? "red" : "green"} />
       }
     >
       <div className="grid grid-cols-3 gap-2">
-        <Stat label="Checked" value={s.checked} />
+        <Stat label="Logged" value={s.checked} />
         <Stat label="Compliant" value={s.compliant} tone="green" />
         <Stat label="Violations" value={s.violations} tone={s.violations ? "red" : undefined} />
       </div>
@@ -87,6 +100,11 @@ export default function HelmetPanel({ twoWheelers = [], violations = [], activeI
                     </span>
                   )}
                 </div>
+                {v.votes && (
+                  <div className="px-2 pt-1.5 text-[9px] text-sky-dark/55">
+                    Verified: {v.votes.no_helmet} of {v.votes.no_helmet + v.votes.helmet} checks show no helmet
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-1 px-2 py-1.5">
                   {hasPlate(v.plate) ? <HsrpPlate plate={v.plate} size="sm" /> : <span className="text-[10px] text-sky-dark/45">Plate not read</span>}
                   <span className="font-mono text-[10px] text-sky-dark/50">#{v.track_id}</span>
@@ -108,6 +126,7 @@ export default function HelmetPanel({ twoWheelers = [], violations = [], activeI
                   <HeadChip role="Rider" state={helmetState(t.rider_helmet)} />
                   <HeadChip role="Pillion" state={helmetState(t.pillion_helmet)} />
                 </div>
+                <VerifyTag v={t.verification} />
                 {hasPlate(t.plate) && <HsrpPlate plate={t.plate} size="sm" />}
               </li>
             ))}

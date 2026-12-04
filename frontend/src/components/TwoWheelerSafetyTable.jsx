@@ -17,8 +17,10 @@ export default function TwoWheelerSafetyTable({ statuses = [] }) {
   // Metrics
   const totalCount = statuses.length;
   const violationCount = statuses.filter(isViolation).length;
-  const compliantCount = totalCount - violationCount;
-  const complianceRate = totalCount > 0 ? Math.round((compliantCount / totalCount) * 100) : 100;
+  // Only riders the helmet votes have verified count as compliant; the rest are still being checked
+  const compliantCount = statuses.filter((s) => !isViolation(s) && String(s.rider_helmet || "").toLowerCase() === "helmet").length;
+  const decidedCount = compliantCount + violationCount;
+  const complianceRate = decidedCount > 0 ? Math.round((compliantCount / decidedCount) * 100) : 100;
 
   // Filtered & Sorted list (newest track_id first)
   const filteredStatuses = useMemo(() => {
@@ -244,6 +246,14 @@ export default function TwoWheelerSafetyTable({ statuses = [] }) {
                       ✅ COMPLIANT
                     </span>
                   );
+                  const checks = s.verification?.checks;
+                  if (!viol && rawRider !== "helmet") {
+                    verdictBadge = (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-heading font-bold text-gray-500 bg-gray-50 border border-gray-200 px-2 py-0.5 rounded-lg whitespace-nowrap">
+                        ⏳ VERIFYING{checks ? ` · ${checks} checks` : ""}
+                      </span>
+                    );
+                  }
                   if (viol) {
                     let text = "❌ VIOLATION";
                     if (rawRider === "no_helmet" && rawPillion === "no_helmet") {

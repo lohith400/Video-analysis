@@ -63,6 +63,8 @@ class HelmetChecker:
         self.violation_history: Set[int] = set()
         self.attempts: Dict[int, int] = {}
         self.pending_futures: Dict[int, Future] = {}
+        # Per-track vote history: every completed check adds one vote per visible head
+        self.votes: Dict[int, Dict[str, Any]] = {}
 
     def should_check(self, track_id: int, frame_idx: int) -> bool:
         if self.model is None:
@@ -186,6 +188,9 @@ class HelmetChecker:
                 "track_id": track_id,
                 "rider_status": rider_status,
                 "pillion_status": pillion_status,
+                "rider_conf": heads[0]["conf"] if heads else 0.0,
+                "pillion_conf": heads[1]["conf"] if len(heads) >= 2 else 0.0,
+                "head_boxes": [h["abs_bbox"] for h in heads[:2]],
                 "plate": plate,
                 "timestamp": timestamp,
                 "violations": violations,
@@ -205,64 +210,109 @@ class HelmetChecker:
         with self._lock:
             completed_ids = []
             for track_id, future in list(self.pending_futures.items()):
-                if future.done():
-                    try:
-                        res = future.result()
-                        if res is not None:
-                            tid = res["track_id"]
-                            r_status = res["rider_status"]
-                            p_status = res["pillion_status"]
-                            plate = res["plate"]
-                            ts = res["timestamp"]
-                            viols = res["violations"]
-
-                            if tid not in self.all_two_wheeler_statuses:
-                                self.all_two_wheeler_statuses[tid] = {
-                                    "track_id": tid,
-                                    "plate": plate if (plate and plate != "UNKNOWN") else "not detected",
-                                    "vehicle_class": "Bike/Motorcycle",
-                                    "rider_helmet": r_status,
-                                    "pillion_helmet": p_status,
-                                    "timestamp": ts,
-                                    "has_violation": bool(viols),
-                                    "violations": list(viols),
-                                }
-                            else:
-                                cur = self.all_two_wheeler_statuses[tid]
-                                if plate and plate != "UNKNOWN" and cur.get("plate") in ("not detected", "UNKNOWN"):
-                                    cur["plate"] = plate
-
-                                # Persist definitive rider status
-                                if r_status == "no_helmet":
-                                    cur["rider_helmet"] = "no_helmet"
-                                    cur["has_violation"] = True
-                                elif r_status == "helmet" and cur.get("rider_helmet") != "no_helmet":
-                                    cur["rider_helmet"] = "helmet"
-
-                                # Persist definitive pillion status
-                                if p_status == "no_helmet":
-                                    cur["pillion_helmet"] = "no_helmet"
-                                    cur["has_violation"] = True
-                                elif p_status == "helmet" and cur.get("pillion_helmet") != "no_helmet":
-                                    cur["pillion_helmet"] = "helmet"
-                                elif p_status != "none" and cur.get("pillion_helmet") == "none":
-                                    cur["pillion_helmet"] = p_status
-
-                            if viols:
-                                self.active_violations[tid] = viols
-                                self.all_time_violations[tid] = viols
-                                self.violation_history.add(tid)
-                                self.all_two_wheeler_statuses[tid]["has_violation"] = True
-                                self.all_two_wheeler_statuses[tid]["violations"] = viols
-                            elif (r_status == "helmet" and p_status in ("helmet", "none")) and tid in self.active_violations:
-                                self.active_violations.pop(tid, None)
-
-                    except Exception as exc:
-                        print(f"[HelmetChecker] Future error for track {track_id}: {exc}")
-                    completed_ids.append(track_id)
-
+                if not future.done():
+                    continue
+                completed_ids.append(track_id)
+                try:
+                    res = future.result()
+                except Exception as exc:
+                    print(f"[HelmetChecker] Future error for track {track_id}: {exc}")
+                    continue
+                if res is not None:
+                    self._record_vote(res)
             for track_id in completed_ids:
                 self.pending_futures.pop(track_id, None)
+
+    # ── Voting ─────────────────────────────────────────────────────────────
+    def _record_vote(self, res: Dict[str, Any]) -> None:
+        """Add one check to the track's history and recompute its verified verdict (caller holds the lock)."""
+        tid = res["track_id"]
+        v = self.votes.setdefault(tid, {
+            "checks": 0, "pillion_seen": 0,
+            "rider": {"helmet": 0, "no_helmet": 0},
+            "pillion": {"helmet": 0, "no_helmet": 0},
+            "last_box": {},
+        })
+        v["checks"] += 1
+        min_conf = getattr(config, "HELMET_VOTE_MIN_CONF", 0.0)
+        boxes = res.get("head_boxes") or []
+        r, rc = res.get("rider_status"), res.get("rider_conf", 1.0)
+        if r in ("helmet", "no_helmet") and rc >= min_conf:
+            v["rider"][r] += 1
+            if boxes:
+                v["last_box"]["Rider"] = boxes[0]
+        p, pc = res.get("pillion_status"), res.get("pillion_conf", 1.0)
+        if p not in (None, "none", "unknown"):
+            v["pillion_seen"] += 1
+            if p in ("helmet", "no_helmet") and pc >= min_conf:
+                v["pillion"][p] += 1
+                if len(boxes) > 1:
+                    v["last_box"]["Pillion"] = boxes[1]
+
+        rider, pillion = self.decide(v)
+        plate = res.get("plate")
+        cur = self.all_two_wheeler_statuses.setdefault(tid, {
+            "track_id": tid,
+            "plate": "not detected",
+            "vehicle_class": "Bike/Motorcycle",
+            "timestamp": res.get("timestamp"),
+        })
+        if plate and plate not in ("UNKNOWN", "not detected"):
+            cur["plate"] = plate
+        cur["rider_helmet"] = rider
+        cur["pillion_helmet"] = pillion
+        cur["verification"] = self.verification(v, rider, pillion)
+
+        viols = []
+        for role, state in (("Rider", rider), ("Pillion", pillion)):
+            if state == "no_helmet":
+                viols.append({
+                    "track_id": tid,
+                    "type": f"no_helmet_{role.lower()}",
+                    "role": role,
+                    "timestamp": res.get("timestamp"),
+                    "plate": cur["plate"],
+                    "person_bbox": v["last_box"].get(role) or (boxes[0] if boxes else res.get("bbox")),
+                    "votes": dict(v[role.lower()]),
+                })
+        cur["has_violation"] = bool(viols)
+        cur["violations"] = viols
+        if viols:
+            self.active_violations[tid] = viols
+            self.all_time_violations[tid] = viols
+            self.violation_history.add(tid)
+        else:
+            self.active_violations.pop(tid, None)
+            self.all_time_violations.pop(tid, None)
+
+    @staticmethod
+    def _role_verdict(counts: Dict[str, int]) -> str:
+        n = counts["helmet"] + counts["no_helmet"]
+        if n < config.HELMET_MIN_VOTES:
+            return "unknown"
+        no = counts["no_helmet"]
+        if no >= config.HELMET_MIN_VIOLATION_VOTES and no / n >= config.HELMET_VIOLATION_RATIO:
+            return "no_helmet"
+        if counts["helmet"] / n >= 0.5:
+            return "helmet"
+        return "unknown"
+
+    def decide(self, v: Dict[str, Any]):
+        rider = self._role_verdict(v["rider"])
+        present = v["checks"] and v["pillion_seen"] / v["checks"] >= config.PILLION_MIN_PRESENCE and v["pillion_seen"] >= 2
+        pillion = self._role_verdict(v["pillion"]) if present else "none"
+        return rider, pillion
+
+    @staticmethod
+    def verification(v: Dict[str, Any], rider: str, pillion: str) -> Dict[str, Any]:
+        decided = rider != "unknown" and pillion != "unknown"
+        return {
+            "state": "verified" if decided else "checking",
+            "checks": v["checks"],
+            "rider_votes": dict(v["rider"]),
+            "pillion_votes": dict(v["pillion"]),
+            "pillion_seen": v["pillion_seen"],
+        }
 
     def get_all_two_wheelers(self) -> Dict[int, Dict[str, Any]]:
         """Returns a snapshot of all two-wheeler states recorded during the session."""
@@ -300,6 +350,7 @@ class HelmetChecker:
             self.all_two_wheeler_statuses.clear()
             self.attempts.clear()
             self.pending_futures.clear()
+            self.votes.clear()
 
     def cleanup_stale(self, active_track_ids: Set[int]) -> None:
         with self._lock:

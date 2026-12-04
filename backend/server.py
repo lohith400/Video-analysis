@@ -239,13 +239,48 @@ def _capture_evidence(frame, frame_idx, vehicles, plates_map, plate_boxes_map, a
             _evidence.put(key, crop_box(frame, region, pad=0.08, target_h=220, max_w=260))
 
 
-def _session_violations(plates_map: Dict[int, str]) -> List[Dict]:
-    """All violations this session in the shape the dashboard expects."""
+def _is_logged_two_wheeler(counter, tid) -> bool:
+    """A two-wheeler is logged once it is counted at the line with a majority-vote two-wheeler class."""
+    if getattr(config, "TWO_WHEELER_LOG_COUNTED_ONLY", True) and tid not in counter.counted_ids:
+        return False
+    return config.is_two_wheeler(counter.track_assigned_class.get(tid) or counter.get_voted_class(tid))
+
+
+def _logged_two_wheelers(counter) -> List[Dict]:
+    """Verified two-wheeler log: counted two-wheelers only, with their helmet vote state."""
+    statuses = _helmet_checker.get_all_two_wheelers() if _helmet_checker else {}
+    out: List[Dict] = []
+    for tid in sorted(counter.counted_ids, key=lambda t: counter.counted_frame.get(t, 0)):
+        if not _is_logged_two_wheeler(counter, tid):
+            continue
+        info = dict(statuses.get(tid) or {
+            "track_id": tid,
+            "rider_helmet": "unknown",
+            "pillion_helmet": "none",
+            "has_violation": False,
+            "violations": [],
+            "verification": {"state": "checking", "checks": 0},
+        })
+        info.pop("violations", None)
+        plate = _ocr.get_plate(tid) if _ocr else None
+        if plate:
+            info["plate"] = plate
+        info.setdefault("plate", "not detected")
+        info["vehicle_class"] = counter.track_assigned_class.get(tid, "Bike/Motorcycle")
+        info["counted"] = True
+        out.append(info)
+    return out
+
+
+def _session_violations(plates_map: Dict[int, str], counter=None) -> List[Dict]:
+    """Verified violations on logged two-wheelers, in the shape the dashboard expects."""
     if _helmet_checker is None:
         return []
     out: List[Dict] = []
     for viol in _helmet_checker.get_all_violations():
         tid = viol.get("track_id")
+        if counter is not None and not _is_logged_two_wheeler(counter, tid):
+            continue
         role = viol.get("role") or ("Pillion" if "pillion" in str(viol.get("type", "")) else "Rider")
         plate = plates_map.get(tid) or viol.get("plate") or "not detected"
         out.append({
@@ -255,6 +290,7 @@ def _session_violations(plates_map: Dict[int, str]) -> List[Dict]:
             "role": role,
             "timestamp": viol.get("timestamp", ""),
             "crop": _evidence.url(f"viol-{tid}-{str(role).lower()}"),
+            "votes": viol.get("votes"),
         })
     return out
 
@@ -383,20 +419,6 @@ def _run_analysis(source, source_type: str) -> None:
                         v_cls = counter.get_voted_class(v.track_id)
                         raw_cls = v.vehicle_class
                         if config.is_two_wheeler(raw_cls) or config.is_two_wheeler(v_cls):
-                            with _helmet_checker._lock:
-                                if v.track_id not in _helmet_checker.all_two_wheeler_statuses:
-                                    plate_now = _ocr.get_plate(v.track_id) if _ocr else None
-                                    _helmet_checker.all_two_wheeler_statuses[v.track_id] = {
-                                        "track_id": v.track_id,
-                                        "plate": plate_now or "not detected",
-                                        "vehicle_class": v_cls if v_cls != "Others" else "Bike/Motorcycle",
-                                        "rider_helmet": "unknown",
-                                        "pillion_helmet": "none",
-                                        "timestamp": current_timestamp(),
-                                        "has_violation": False,
-                                        "violations": [],
-                                    }
-
                             if _helmet_checker.should_check(v.track_id, frame_idx):
                                 plate = (_ocr.get_plate(v.track_id) if _ocr else None) or "UNKNOWN"
                                 crop = crop_vehicle(frame, v.bbox)
@@ -404,7 +426,7 @@ def _run_analysis(source, source_type: str) -> None:
 
                     _helmet_checker.drain_completed()
                     all_violations = _helmet_checker.get_active_violations()
-                    two_wheeler_statuses = _helmet_checker.get_two_wheeler_statuses()
+                    two_wheeler_statuses = _logged_two_wheelers(counter)
                 except Exception as exc:
                     print(f"[server] Helmet checker error: {exc}")
 
@@ -475,7 +497,7 @@ def _run_analysis(source, source_type: str) -> None:
                     "crop": _evidence.url(f"plate-{tid}"),
                     "timestamp": int(time.time() * 1000)
                 })
-            session_violations = _session_violations(plates_map)
+            session_violations = _session_violations(plates_map, counter)
             events = _events_payload(counter, plates_map, src_fps)
 
             with _state_lock:
@@ -574,7 +596,8 @@ def _run_analysis(source, source_type: str) -> None:
                 })
 
             # 2. Two-wheelers & Helmet Compliance
-            two_wheelers = _helmet_checker.get_all_two_wheelers() if _helmet_checker else {}
+            # Only verified two-wheelers: counted at the line with a two-wheeler majority class
+            two_wheelers = {d["track_id"]: d for d in _logged_two_wheelers(counter)}
             final_two_wheeler_statuses = []
             two_wheeler_rows = []
             final_violations = []
@@ -593,10 +616,10 @@ def _run_analysis(source, source_type: str) -> None:
                     verdict_disp = "VIOLATION (Pillion No Helmet)"
                 elif has_viol:
                     verdict_disp = "VIOLATION"
-                elif "helmet" in r_h:
+                elif r_h == "helmet":
                     verdict_disp = "COMPLIANT"
                 else:
-                    verdict_disp = "COMPLIANT"
+                    verdict_disp = "NOT VERIFIED"
 
                 tw_obj = {
                     "track_id": tid,
@@ -606,6 +629,7 @@ def _run_analysis(source, source_type: str) -> None:
                     "pillion_helmet": p_h,
                     "has_violation": has_viol,
                     "verdict": verdict_disp,
+                    "verification": info.get("verification"),
                     "timestamp": info.get("timestamp", "")
                 }
                 final_two_wheeler_statuses.append(tw_obj)

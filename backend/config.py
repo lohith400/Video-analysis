@@ -148,6 +148,17 @@ def is_two_wheeler(v_class: str) -> bool:
         return False
     v = str(v_class).lower().strip()
     return any(tw in v for tw in ["bike", "motorcycle", "scooter", "two-wheeler", "two_wheeler", "moped"])
+
+
+# Helmet verdicts are voted over several checks of the same track instead of
+# trusting a single frame. A rider is a violation only when enough checks agree.
+HELMET_MIN_VOTES = 3              # checks with a visible head before any verdict
+HELMET_VIOLATION_RATIO = 0.6      # share of no-helmet votes needed for a violation
+HELMET_MIN_VIOLATION_VOTES = 2    # and at least this many no-helmet votes
+HELMET_VOTE_MIN_CONF = 0.40       # head detections below this confidence do not vote
+PILLION_MIN_PRESENCE = 0.4        # pillion must appear in this share of checks to exist
+# Only two-wheelers that are counted at the line (majority-vote class) are logged.
+TWO_WHEELER_LOG_COUNTED_ONLY = True
 HELMET_CHECK_EVERY_N = 3  # Check every 3 frames for faster violation convergence
 HELMET_IMGSZ = None  # None = use the size the helmet model was trained at (read from the checkpoint)
 

@@ -365,7 +365,7 @@ export default function LiveAnalysis() {
       label: "Helmet compliance",
       emoji: "🪖",
       value: helmets.complianceRate === null ? "—" : `${helmets.complianceRate}%`,
-      sub: `${helmets.checked} two-wheelers checked`,
+      sub: `${helmets.checked} two-wheelers logged · ${helmets.pending} verifying`,
     },
     { label: "Pedestrians", emoji: "🚶", value: pedestrians.total || 0, sub: "Riders excluded" },
     {
