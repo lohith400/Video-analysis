@@ -321,6 +321,13 @@ def main() -> int:
     print(f"[Snapshot] {len(analysis)} vehicle snapshots saved to {results_dir}")
     print(f"[Snapshot] Per-vehicle CSV: {csv_path}")
 
+    # Undo double counts from tracker ID switches: same class + same plate = same vehicle
+    plate_ids = dict(ocr.get_all_plates()) if use_ocr and ocr else {}
+    plate_ids.update({t: r["plate"] for t, r in analysis.items() if r.get("plate") and r["plate"] != "not detected"})
+    for kept, removed in counter.merge_plate_duplicates(plate_ids):
+        print(f"[TrafficCounter] Track {removed} merged into {kept} (same plate {plate_ids[kept]})")
+        analysis.pop(removed, None)
+
     # Final summary output
     final_counts = counter.get_counts()
     print("\n" + "═" * 60)

@@ -1,0 +1,138 @@
+{
+ "video": "L3.mp4",
+ "notes": "Manual ground truth from frame-by-frame review (2 fps contact sheets, counting line at 65% height). Handheld camera that pans; all counted traffic moves towards the camera. Times are approximate crossing times in seconds (+/- 0.5 s). Plates marked '?' must be confirmed from full-resolution crops.",
+ "counts": {
+  "Bike/Motorcycle": 9,
+  "Car": 7,
+  "Auto Rickshaw": 3,
+  "total": 19
+ },
+ "vehicles": [
+  {
+   "id": "W1",
+   "class": "Bike/Motorcycle",
+   "t": 0.75,
+   "desc": "white scooter, blue-shirt rider",
+   "rider_helmet": true
+  },
+  {
+   "id": "W2",
+   "class": "Bike/Motorcycle",
+   "t": 1.25,
+   "desc": "maroon scooter, rider + pink-dress pillion",
+   "rider_helmet": true,
+   "pillion_helmet": true
+  },
+  {
+   "id": "W3",
+   "class": "Bike/Motorcycle",
+   "t": 2.25,
+   "desc": "blue scooter, blue-shirt rider",
+   "rider_helmet": true
+  },
+  {
+   "id": "C1",
+   "class": "Car",
+   "t": 2.5,
+   "desc": "dark Tata Punch"
+  },
+  {
+   "id": "W4",
+   "class": "Bike/Motorcycle",
+   "t": 3.5,
+   "desc": "blue scooter, yellow-shirt rider",
+   "rider_helmet": true
+  },
+  {
+   "id": "A1",
+   "class": "Auto Rickshaw",
+   "t": 3.5,
+   "desc": "auto behind the Punch"
+  },
+  {
+   "id": "W5",
+   "class": "Bike/Motorcycle",
+   "t": 4.25,
+   "desc": "silver scooter, white-shirt rider",
+   "rider_helmet": true
+  },
+  {
+   "id": "W6",
+   "class": "Bike/Motorcycle",
+   "t": 5.0,
+   "desc": "motorcycle, green-shirt rider",
+   "rider_helmet": true
+  },
+  {
+   "id": "C2",
+   "class": "Car",
+   "t": 6.0,
+   "desc": "white Toyota Innova Crysta"
+  },
+  {
+   "id": "C4",
+   "class": "Car",
+   "t": 7.75,
+   "desc": "grey Hyundai i20"
+  },
+  {
+   "id": "A2",
+   "class": "Auto Rickshaw",
+   "t": 10.5,
+   "desc": "auto, passengers in pink"
+  },
+  {
+   "id": "C3",
+   "class": "Car",
+   "t": 11.75,
+   "desc": "grey older Innova, left edge"
+  },
+  {
+   "id": "A3",
+   "class": "Auto Rickshaw",
+   "t": 11.75,
+   "desc": "second auto with yellow plate"
+  },
+  {
+   "id": "W7",
+   "class": "Bike/Motorcycle",
+   "t": 13.25,
+   "desc": "motorcycle, pink-shirt rider + pillion, red helmets",
+   "rider_helmet": true,
+   "pillion_helmet": true
+  },
+  {
+   "id": "C5",
+   "class": "Car",
+   "t": 14.0,
+   "desc": "white BYD MPV, green EV plate"
+  },
+  {
+   "id": "C6",
+   "class": "Car",
+   "t": 16.5,
+   "desc": "white Maruti Dzire, yellow taxi plate"
+  },
+  {
+   "id": "W8",
+   "class": "Bike/Motorcycle",
+   "t": 18.0,
+   "desc": "red scooter, black-shirt rider + pillion",
+   "rider_helmet": false,
+   "pillion_helmet": true
+  },
+  {
+   "id": "C7",
+   "class": "Car",
+   "t": 19.0,
+   "desc": "grey MG Comet, green EV plate"
+  },
+  {
+   "id": "W9",
+   "class": "Bike/Motorcycle",
+   "t": 21.75,
+   "desc": "dark scooter, purple-shirt rider",
+   "rider_helmet": false
+  }
+ ]
+}

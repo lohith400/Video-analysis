@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple, Any
 
 import cv2
-from helmet_gate import gate as gate_heads
+from helmet_gate import gate as gate_heads, helmet_imgsz
 import numpy as np
 
 # --- Fix legacy Ultralytics namespace mappings for older checkpoints ---
@@ -344,7 +344,7 @@ def analyze_snapshot(self: "HelmetChecker", img: np.ndarray, vehicle_box=None, c
         scale = 960.0 / max(h, w)
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     H, W = img.shape[:2]
-    res = self.model.predict(img, conf=conf, imgsz=min(1280, ((max(H, W) + 31) // 32) * 32),
+    res = self.model.predict(img, conf=conf, imgsz=helmet_imgsz(self.model, H, W, getattr(config, "HELMET_IMGSZ", None)),
                              iou=0.5, device=self.device, verbose=False)
     dets = []
     if res and res[0].boxes is not None:

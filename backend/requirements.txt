@@ -6,6 +6,7 @@ numpy>=1.24.0,<3.0.0
 torch>=2.6.0
 torchvision>=0.21.0
 websockets>=12.0
+lap>=0.5.12  # linear assignment for Ultralytics ByteTrack/BoT-SORT (tracking fails without it)
 
 # Web server (used by server.py but was missing from this file)
 fastapi>=0.110.0

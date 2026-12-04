@@ -148,3 +148,25 @@ class TestRollingMedianSmoother(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlateAssignment(unittest.TestCase):
+    """A plate inside several boxes goes to the front-most vehicle (L3: scooter in front of an auto)."""
+
+    def test_plate_goes_to_front_vehicle_not_the_one_behind(self):
+        from geometry_utils import assign_plate_to_vehicle
+        auto_behind = (100, 100, 600, 700)   # listed first, contains the plate fully
+        scooter_front = (250, 300, 450, 900)  # lower bottom edge = closer to camera
+        plate = (320, 700, 380, 740)
+        self.assertEqual(assign_plate_to_vehicle(plate, [auto_behind, scooter_front]), 1)
+
+    def test_clear_overlap_winner_is_kept(self):
+        from geometry_utils import assign_plate_to_vehicle
+        a = (0, 0, 100, 100)
+        b = (90, 0, 300, 120)
+        plate = (60, 80, 100, 95)             # fully in a, only touching b's left edge
+        self.assertEqual(assign_plate_to_vehicle(plate, [a, b]), 0)
+
+    def test_no_owner(self):
+        from geometry_utils import assign_plate_to_vehicle
+        self.assertIsNone(assign_plate_to_vehicle((0, 0, 10, 10), [(50, 50, 90, 90)]))

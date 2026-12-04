@@ -16,7 +16,10 @@ CSV_UPDATE_INTERVAL = 1.0  # seconds
 CONF_THRESHOLD = 0.35  # Balanced sensitivity for dense traffic flows
 IOU_THRESHOLD = 0.45
 USE_HALF = True  # FP16 acceleration for vehicle YOLO model
-MIN_TRACK_AGE = 5  # Reduced from 30: Vector line-crossing handles zero duplicate counts mathematically
+MIN_TRACK_AGE = 3  # A track must be seen this many frames before it can be counted (enforced in TrafficCounter)
+COUNT_MIN_PRE_FRAMES = 2  # ...and seen on the approach side of the line for this many frames first
+COUNT_EDGE_MARGIN = 0.01  # boxes within 1% of the bottom border are clipped -> ignored for counting
+COUNT_DIRECTIONS = ("INBOUND", "OUTBOUND")  # restrict to ("INBOUND",) for one-way roads
 
 # License Plate Detection & OCR Tuning
 PLATE_CONF_THRESHOLD = 0.20  # Lowered to capture small, fast, or angled plates on two-wheelers
@@ -146,6 +149,8 @@ def is_two_wheeler(v_class: str) -> bool:
     v = str(v_class).lower().strip()
     return any(tw in v for tw in ["bike", "motorcycle", "scooter", "two-wheeler", "two_wheeler", "moped"])
 HELMET_CHECK_EVERY_N = 3  # Check every 3 frames for faster violation convergence
+HELMET_IMGSZ = None  # None = use the size the helmet model was trained at (read from the checkpoint)
+
 HELMET_CLASS_MAP = {
     "with helmet": "helmet",
     "without helmet": "no_helmet",
@@ -170,6 +175,7 @@ MIN_PEDESTRIAN_HEIGHT = 60        # Minimum pixel height to filter distant groun
 # Rider Exclusion Geometry
 PEDESTRIAN_RIDER_OVERLAP = 0.50   # If intersection(person, vehicle) / person_area >= 0.50 -> rider
 RIDER_BOX_UPWARD_EXPANSION = 0.40 # 40% vertical extension above two-wheelers/autos to cover rider torso/head
+PEDESTRIAN_MAX_RIDER_RATIO = 0.5  # a person track on a vehicle in >= 50% of its frames is a rider, never a pedestrian
 PEDESTRIAN_VEHICLE_IOU = 0.30     # Legacy fallback IoU
 
 # Quality Filtering for Demographic Classification

@@ -1,5 +1,11 @@
 # Model Card — IRIS Custom-Trained Models
 
+> **Deployed-weights check (Nov 2026).** The checkpoint metadata of the weights loaded from
+> `models/v2.0/` does not match the models described below: the vehicle detector is the public
+> IISc UVH-26 YOLOv11s, the plate detector is a June-2023 public YOLOv8n (640 px, 30 epochs), and
+> the helmet detector is a 224 px YOLOv8n trained on the Roboflow `Helmet-Detection_YOLOv8` set.
+> See `docs/L3_accuracy_review.md` §1. Numbers below describe the training runs, not the deployed files.
+
 Three custom YOLOv8-Nano models were trained for this project. All
 figures below are taken from actual training runs, not estimated.
 **Every dataset here is small and single-source** — see
