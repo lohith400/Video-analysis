@@ -156,7 +156,8 @@ HELMET_MIN_VOTES = 3              # checks with a visible head before any verdic
 HELMET_VIOLATION_RATIO = 0.6      # share of no-helmet votes needed for a violation
 HELMET_MIN_VIOLATION_VOTES = 2    # and at least this many no-helmet votes
 HELMET_VOTE_MIN_CONF = 0.40       # head detections below this confidence do not vote
-PILLION_MIN_PRESENCE = 0.4        # pillion must appear in this share of checks to exist
+PILLION_MIN_PRESENCE = 0.15       # pillion must appear in this share of checks to exist
+PILLION_MIN_SEEN = 3              # and in at least this many checks
 # Only two-wheelers that are counted at the line (majority-vote class) are logged.
 TWO_WHEELER_LOG_COUNTED_ONLY = True
 HELMET_CHECK_EVERY_N = 3  # Check every 3 frames for faster violation convergence

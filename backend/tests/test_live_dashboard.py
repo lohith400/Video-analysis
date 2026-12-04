@@ -161,6 +161,14 @@ def test_too_few_checks_stay_unverified_and_low_conf_does_not_vote():
 def test_pillion_needs_repeated_presence():
     hc = _checker()
     hc._record_vote(_res(4, "helmet", "no_helmet"))
-    for _ in range(4):
+    for _ in range(9):
         hc._record_vote(_res(4, "helmet"))
-    assert hc.all_two_wheeler_statuses[4]["pillion_helmet"] == "none"  # seen once in 5 checks
+    assert hc.all_two_wheeler_statuses[4]["pillion_helmet"] == "none"  # seen once in 10 checks
+
+
+def test_split_vote_stays_unverified():
+    hc = _checker()
+    for r in ["helmet", "no_helmet"] * 3:
+        hc._record_vote(_res(6, r))
+    st = hc.all_two_wheeler_statuses[6]
+    assert st["rider_helmet"] == "unknown" and not st["has_violation"]

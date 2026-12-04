@@ -293,13 +293,14 @@ class HelmetChecker:
         no = counts["no_helmet"]
         if no >= config.HELMET_MIN_VIOLATION_VOTES and no / n >= config.HELMET_VIOLATION_RATIO:
             return "no_helmet"
-        if counts["helmet"] / n >= 0.5:
+        # Same bar both ways: a split vote (e.g. 3 helmet / 3 no-helmet) stays unverified
+        if counts["helmet"] / n >= config.HELMET_VIOLATION_RATIO:
             return "helmet"
         return "unknown"
 
     def decide(self, v: Dict[str, Any]):
         rider = self._role_verdict(v["rider"])
-        present = v["checks"] and v["pillion_seen"] / v["checks"] >= config.PILLION_MIN_PRESENCE and v["pillion_seen"] >= 2
+        present = v["checks"] and v["pillion_seen"] / v["checks"] >= config.PILLION_MIN_PRESENCE and v["pillion_seen"] >= config.PILLION_MIN_SEEN
         pillion = self._role_verdict(v["pillion"]) if present else "none"
         return rider, pillion
 
