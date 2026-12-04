@@ -14,6 +14,17 @@ if TYPE_CHECKING:
     from traffic_counter import TrafficCounter
 
 
+def _ui_scale(frame: np.ndarray) -> float:
+    """Text and line sizes grow with resolution so labels stay readable on 4K frames."""
+    return max(1.0, frame.shape[1] / 1280.0)
+
+
+SKY = (199, 132, 2)          # #0284C7 in BGR, the dashboard's accent colour
+GREEN = (94, 197, 34)        # #22C55E
+RED = (68, 68, 239)          # #EF4444
+PLATE_GREEN = (0, 200, 0)
+
+
 def draw_annotations(
     frame: np.ndarray,
     vehicles: List[TrackedVehicle],
@@ -25,119 +36,147 @@ def draw_annotations(
     plate_boxes: Optional[Dict[int, tuple]] = None,
     violations: Optional[List[Dict]] = None,
     pedestrians: Optional[Dict] = None,
+    helmet_statuses: Optional[Dict[int, Dict]] = None,
+    show_hud: bool = True,
 ) -> np.ndarray:
     out = frame.copy()
-    
-    # (Removed virtual counting gate drawing as counting is now universal)
+    k = _ui_scale(out)
+    thick = max(2, int(round(2 * k)))
 
-    # 2. Draw vehicle bounding boxes and labels
+    # 1. Counting line (flashes green for a moment after each crossing)
+    if counter is not None and counter.line_coords is not None:
+        _draw_counting_line(out, counter, k)
+
+    # 2. Vehicle boxes, plate boxes and plate text
+    violating_ids = {v.get("track_id") for v in (violations or [])}
     for v in vehicles:
-        # Determine color from raw or mapped class
         color = config.BOX_COLORS.get(v.vehicle_class, (200, 200, 200))
         x1, y1, x2, y2 = v.bbox
-        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, thick)
 
-        # Use voted class name if counter is available for stability
         label_class = counter.get_voted_class(v.track_id) if counter else v.vehicle_class
-        label_text = f"{label_class} ID:{v.track_id}"
-        
-        _draw_label(out, label_text, x1, y1, color)
-        
-        # Draw plate text below the vehicle if OCR succeeded
+        counted = counter is not None and v.track_id in counter.counted_ids
+        label_text = f"{label_class} #{v.track_id}" + ("  COUNTED" if counted else "")
+        _draw_label(out, label_text, x1, y1, color, k)
+
+        # Helmet verdict tag for two-wheelers the helmet model has already checked
+        info = (helmet_statuses or {}).get(v.track_id)
+        if info:
+            rider = str(info.get("rider_helmet", "")).lower()
+            pillion = str(info.get("pillion_helmet", "")).lower()
+            if info.get("has_violation") or "no_helmet" in rider or "no_helmet" in pillion:
+                _draw_label_below(out, "NO HELMET", x1, y2, RED, k)
+            elif rider == "helmet":
+                _draw_label_below(out, "HELMET OK", x1, y2, GREEN, k)
+
         plate = plate_texts.get(v.track_id)
-        if plate:
-            _draw_label_below(out, plate, x1, y1, color)
-            
-        # Draw a sleek bright green bounding box around the license plate itself if coordinate is detected.
-        # plate_boxes now stores ABSOLUTE frame coordinates (see ocr_engine.py) — drawn as-is,
-        # not re-based onto this vehicle's current bbox, which used to cause the box to drift
-        # away from the plate as the vehicle moved between when detection ran and when it's drawn.
-        if plate_boxes and v.track_id in plate_boxes:
-            abs_px1, abs_py1, abs_px2, abs_py2 = plate_boxes[v.track_id]
-            cv2.rectangle(out, (abs_px1, abs_py1), (abs_px2, abs_py2), (0, 255, 0), 2)
+        box = (plate_boxes or {}).get(v.track_id)
+        # plate_boxes are ABSOLUTE frame coordinates (see ocr_engine.py) and are drawn as-is
+        if box:
+            px1, py1, px2, py2 = box
+            cv2.rectangle(out, (px1, py1), (px2, py2), PLATE_GREEN, thick)
+            if plate:
+                _draw_plate_chip(out, plate, px1, py1, k)
+        elif plate and v.track_id not in violating_ids:
+            _draw_plate_chip(out, plate, x1, y1 + int(28 * k) + 4, k, above=False)
 
-    # 4. Draw helmet violations
-    if violations:
-        for viol in violations:
-            if "person_bbox" in viol:
-                px1, py1, px2, py2 = viol["person_bbox"]
-                # Draw a second bright red box around the person who has no helmet
-                cv2.rectangle(out, (px1, py1), (px2, py2), (0, 0, 255), 2)
-                
-                # Add text label NO HELMET with role in red above that person box
-                role = viol.get("role", "")
-                lbl = f"NO HELMET ({role})" if role else "NO HELMET"
-                _draw_label(out, lbl, px1, py1, (0, 0, 255))
-                
-                # Add plate and role text below that box
-                plate_text = viol.get("plate", "UNKNOWN")
-                below_text = f"{plate_text} - {role}" if role else plate_text
-                _draw_label_below(out, below_text, px1, py2, (0, 0, 255))
+    # 3. Helmet violations: red box on the bare head with the role
+    for viol in violations or []:
+        if "person_bbox" in viol:
+            px1, py1, px2, py2 = viol["person_bbox"]
+            cv2.rectangle(out, (px1, py1), (px2, py2), RED, thick)
+            role = viol.get("role", "")
+            _draw_label(out, f"NO HELMET - {role}" if role else "NO HELMET", px1, py1, RED, k)
 
-    # 5. Draw pedestrians
+    # 4. Pedestrians
     if pedestrians:
         ped_items = pedestrians.get("details", []) if isinstance(pedestrians, dict) else (pedestrians if isinstance(pedestrians, list) else [])
         for p in ped_items:
-            if "bbox" in p:
-                px1, py1, px2, py2 = p["bbox"]
-                gender = str(p.get("gender", "unknown")).lower()
-                tid = p.get("track_id", "")
+            if "bbox" not in p:
+                continue
+            px1, py1, px2, py2 = p["bbox"]
+            gender = str(p.get("gender", "unknown")).lower()
+            tid = p.get("track_id", "")
+            if any(w in gender for w in ["female", "woman", "girl"]):
+                color, name = (200, 0, 200), "Female"
+            elif any(w in gender for w in ["male", "man", "boy"]):
+                color, name = (255, 140, 0), "Male"
+            elif any(w in gender for w in ["child", "kid"]):
+                color, name = (0, 220, 255), "Child"
+            else:
+                color, name = (235, 235, 235), "Pedestrian"
+            cv2.rectangle(out, (px1, py1), (px2, py2), color, max(1, thick - 1))
+            _draw_label(out, f"{name} #{tid}" if tid != "" else name, px1, py1, color, k)
 
-                if any(w in gender for w in ["male", "man", "boy"]):
-                    color = (255, 140, 0)     # Bright Blue (BGR)
-                    label = f"Male #{tid}" if tid else "Male"
-                elif any(w in gender for w in ["female", "woman", "girl"]):
-                    color = (200, 0, 200)     # Magenta / Purple
-                    label = f"Female #{tid}" if tid else "Female"
-                elif any(w in gender for w in ["child", "kid"]):
-                    color = (0, 255, 255)     # Yellow
-                    label = f"Child #{tid}" if tid else "Child"
-                else:
-                    color = (240, 240, 240)   # Clean White / Gray
-                    label = f"Pedestrian #{tid}" if tid else "Pedestrian"
-
-                cv2.rectangle(out, (px1, py1), (px2, py2), color, 2)
-                _draw_label(out, label, px1, py1, color)
-
-    # 3. Draw heads-up display (HUD)
-    _draw_hud(out, category_counts, fps, total_plates, counter, pedestrians=pedestrians)
+    # 5. Text HUD (the web dashboard shows these numbers itself, so it can switch this off)
+    if show_hud:
+        _draw_hud(out, category_counts, fps, total_plates, counter, pedestrians=pedestrians)
     return out
 
 
+def _draw_counting_line(frame: np.ndarray, counter: "TrafficCounter", k: float) -> None:
+    (ax, ay), (bx, by) = counter.line_coords
+    flash = counter.was_crossing_recent()
+    color = GREEN if flash else SKY
+    glow = frame.copy()
+    cv2.line(glow, (ax, ay), (bx, by), color, max(6, int(14 * k)), cv2.LINE_AA)
+    cv2.addWeighted(glow, 0.35, frame, 0.65, 0, dst=frame)
+    cv2.line(frame, (ax, ay), (bx, by), color, max(2, int(3 * k)), cv2.LINE_AA)
+    total = counter.get_counts().get("total", 0)
+    text = f"COUNTING LINE  |  {total} counted"
+    tx = min(ax, bx) + int(16 * k)
+    ty = min(ay, by) - int(10 * k)
+    _draw_label(frame, text, tx, ty + int(6 * k), color, k)
+
+
+def _draw_plate_chip(frame: np.ndarray, text: str, x: int, y: int, k: float, above: bool = True) -> None:
+    """White HSRP-style plate with black text, placed above (or at) the given point."""
+    font = cv2.FONT_HERSHEY_DUPLEX
+    scale = 0.6 * k
+    thickness = max(1, int(round(1.4 * k)))
+    (tw, th), base = cv2.getTextSize(text, font, scale, thickness)
+    pad = int(6 * k)
+    w, h = tw + 2 * pad, th + base + 2 * pad
+    x = max(0, min(x, frame.shape[1] - w - 1))
+    top = y - h - int(4 * k) if above else y
+    top = max(0, min(top, frame.shape[0] - h - 1))
+    cv2.rectangle(frame, (x, top), (x + w, top + h), (255, 255, 255), -1)
+    cv2.rectangle(frame, (x, top), (x + w, top + h), (20, 20, 20), max(1, int(k)))
+    cv2.putText(frame, text, (x + pad, top + pad + th), font, scale, (15, 15, 15), thickness, cv2.LINE_AA)
+
 
 def _draw_label(
-    frame: np.ndarray, text: str, x: int, y: int, color: tuple
+    frame: np.ndarray, text: str, x: int, y: int, color: tuple, k: float = 1.0
 ) -> None:
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.5
-    thickness = 1
+    scale = 0.5 * k
+    thickness = max(1, int(round(k)))
     (tw, th), baseline = cv2.getTextSize(text, font, scale, thickness)
-    ty = max(y - 6, th + 4)
-    _draw_text_bg(frame, text, x, ty, tw, th, baseline, font, scale, thickness, color)
+    ty = max(y - int(6 * k), th + 4)
+    _draw_text_bg(frame, text, x, ty, tw, th, baseline, font, scale, thickness, color, k)
 
 
 def _draw_label_below(
-    frame: np.ndarray, text: str, x: int, y: int, color: tuple
+    frame: np.ndarray, text: str, x: int, y: int, color: tuple, k: float = 1.0
 ) -> None:
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.45
-    thickness = 1
+    scale = 0.5 * k
+    thickness = max(1, int(round(k)))
     (tw, th), baseline = cv2.getTextSize(text, font, scale, thickness)
-    ty = y + th + 10
-    _draw_text_bg(frame, text, x, ty, tw, th, baseline, font, scale, thickness, color)
+    ty = min(y + th + int(10 * k), frame.shape[0] - baseline - 2)
+    _draw_text_bg(frame, text, x, ty, tw, th, baseline, font, scale, thickness, color, k)
 
 
 def _draw_text_bg(
-    frame, text, x, ty, tw, th, baseline, font, scale, thickness, color
+    frame, text, x, ty, tw, th, baseline, font, scale, thickness, color, k: float = 1.0
 ) -> None:
-    cv2.rectangle(
-        frame,
-        (x, ty - th - 4),
-        (x + tw + 4, ty + baseline),
-        (0, 0, 0),
-        -1,
-    )
-    cv2.putText(frame, text, (x + 2, ty), font, scale, color, thickness, cv2.LINE_AA)
+    """Filled label in the object's colour with white text (readable on any background)."""
+    pad = int(4 * k)
+    x = max(0, min(x, frame.shape[1] - tw - 2 * pad - 1))
+    cv2.rectangle(frame, (x, ty - th - pad), (x + tw + 2 * pad, ty + baseline), color, -1)
+    b, g, r = color[:3]
+    ink = (20, 20, 20) if (0.114 * b + 0.587 * g + 0.299 * r) > 170 else (255, 255, 255)
+    cv2.putText(frame, text, (x + pad, ty), font, scale, ink, thickness, cv2.LINE_AA)
 
 
 def _draw_hud(

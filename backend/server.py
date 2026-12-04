@@ -29,7 +29,7 @@ def current_timestamp() -> str:
     return datetime.now().isoformat()
 
 try:
-    from fastapi import Depends, FastAPI, File, UploadFile, WebSocket, WebSocketDisconnect
+    from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile, WebSocket, WebSocketDisconnect
     from fastapi.middleware.cors import CORSMiddleware
     from pydantic import BaseModel
 except ImportError:
@@ -46,6 +46,7 @@ except ImportError:
 
 import config
 from annotator import draw_annotations
+from evidence import EvidenceStore, crop_box, json_default as _json_default, union_box
 from auth import API_KEY, require_api_key
 from detector import VehicleModelLoader, crop_vehicle, get_device, crop_vehicle as crop_person
 from tracker import VehicleTracker
@@ -89,6 +90,10 @@ _latest_violations: List[Dict]     = []
 _latest_two_wheeler_statuses: List[Dict] = []
 _latest_pedestrians: Dict          = {"total": 0, "males": 0, "females": 0, "children": 0, "details": []}
 _latest_fps:        float          = 0.0
+_latest_active_violations: List[Dict] = []   # on screen now (drawn on the frame)
+_latest_events:     List[Dict]     = []      # recent line crossings, newest first
+_latest_progress:   Dict           = {}      # frame index / total frames for files
+_evidence = EvidenceStore()                  # plate + violation crops for the dashboard
 _source_type:       str            = "VIDEO"
 _is_running:        bool           = False
 
@@ -194,6 +199,9 @@ def _reset_summary() -> None:
         _latest_violations = []
         _latest_two_wheeler_statuses = []
         _latest_plates = {}
+        _latest_active_violations.clear()
+        _latest_events.clear()
+        _latest_progress.clear()
         _latest_pedestrians = {"total": 0, "males": 0, "females": 0, "children": 0, "details": []}
     # Also clear the OCR engine's accumulated results so plates from a previous
     # video session don't bleed into the new one
@@ -201,12 +209,69 @@ def _reset_summary() -> None:
         _ocr.reset()
     # Clear helmet checker session state
     if _helmet_checker is not None:
-        with _helmet_checker._lock:
-            _helmet_checker.active_violations.clear()
-            _helmet_checker.two_wheeler_status.clear()
-            _helmet_checker.all_two_wheeler_statuses.clear()
-            _helmet_checker.attempts.clear()
-            _helmet_checker.pending_futures.clear()
+        _helmet_checker.reset_session()
+    _evidence.clear()
+
+
+# ── Dashboard helpers ──────────────────────────────────────────────────────
+
+def _capture_evidence(frame, frame_idx, vehicles, plates_map, plate_boxes_map, active_violations) -> None:
+    """Keep one plate close-up per track (refreshed when the read changes) and one snapshot per violation."""
+    if plates_map and frame_idx % max(1, config.PLATE_DETECT_EVERY_N_FRAMES) == 0:
+        visible = {v.track_id for v in vehicles}
+        for tid, text in plates_map.items():
+            box = plate_boxes_map.get(tid)
+            key = f"plate-{tid}"
+            if box is None or tid not in visible or _evidence.has(key, tag=text):
+                continue
+            _evidence.put(key, crop_box(frame, box, pad=0.15, target_h=72, max_w=320), tag=text)
+    if active_violations:
+        boxes = {v.track_id: v.bbox for v in vehicles}
+        for viol in active_violations:
+            tid = viol.get("track_id")
+            role = str(viol.get("role", "rider")).lower()
+            key = f"viol-{tid}-{role}"
+            if _evidence.has(key) or tid not in boxes:
+                continue
+            region = boxes[tid]
+            if "person_bbox" in viol:
+                region = union_box(region, viol["person_bbox"])
+            _evidence.put(key, crop_box(frame, region, pad=0.08, target_h=220, max_w=260))
+
+
+def _session_violations(plates_map: Dict[int, str]) -> List[Dict]:
+    """All violations this session in the shape the dashboard expects."""
+    if _helmet_checker is None:
+        return []
+    out: List[Dict] = []
+    for viol in _helmet_checker.get_all_violations():
+        tid = viol.get("track_id")
+        role = viol.get("role") or ("Pillion" if "pillion" in str(viol.get("type", "")) else "Rider")
+        plate = plates_map.get(tid) or viol.get("plate") or "not detected"
+        out.append({
+            "track_id": tid,
+            "plate": "not detected" if plate == "UNKNOWN" else plate,
+            "violation_type": viol.get("type") or viol.get("violation_type") or "no_helmet_rider",
+            "role": role,
+            "timestamp": viol.get("timestamp", ""),
+            "crop": _evidence.url(f"viol-{tid}-{str(role).lower()}"),
+        })
+    return out
+
+
+def _events_payload(counter, plates_map: Dict[int, str], src_fps: float, limit: int = 25) -> List[Dict]:
+    out = []
+    for ev in counter.recent_events(limit):
+        tid = ev["track_id"]
+        out.append({
+            "track_id": tid,
+            "vehicle_class": ev["vehicle_class"],
+            "direction": ev["direction"],
+            "plate": plates_map.get(tid),
+            "video_time": round(ev["frame"] / src_fps, 2) if src_fps else None,
+            "timestamp": int(ev["wall_time"] * 1000),
+        })
+    return out
 
 
 # ── Analysis thread ────────────────────────────────────────────────────────
@@ -214,6 +279,9 @@ def _reset_summary() -> None:
 def _run_analysis(source, source_type: str) -> None:
     global _latest_counts, _latest_fps, _source_type, _is_running
     global _video_done, _video_summary
+    # Without these the per-frame assignments below would create locals, and the
+    # WebSocket would only ever see plates/violations/two-wheelers after the video ended.
+    global _latest_plates, _latest_violations, _latest_two_wheeler_statuses, _latest_pedestrians
 
     try:
         _load_pipeline()
@@ -252,6 +320,8 @@ def _run_analysis(source, source_type: str) -> None:
         print(f"[server] CSV logger disabled: {exc}")
 
     fps       = 0.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) if not is_live_source else 0
+    src_fps      = float(cap.get(cv2.CAP_PROP_FPS) or 0) or 30.0
     t_prev    = time.perf_counter()
     frame_idx = 0
 
@@ -384,7 +454,12 @@ def _run_analysis(source, source_type: str) -> None:
                 fps = 0.9 * fps + 0.1 / dt if fps > 0 else 1.0 / dt
             t_prev = t_now
 
-            # ── Shared state update ─────────────────────────────────────────
+            # ── Evidence crops for the dashboard (plate close-ups, violation snapshots) ──
+            try:
+                _capture_evidence(frame, frame_idx, vehicles, plates_map, plate_boxes_map, all_violations)
+            except Exception as exc:
+                print(f"[server] Evidence capture error: {exc}")
+
             # ── Shared state update ─────────────────────────────────────────
             current_plates = []
             for tid, p in plates_map.items():
@@ -396,13 +471,26 @@ def _run_analysis(source, source_type: str) -> None:
                     "plate": p,
                     "vehicle_class": v_cls,
                     "confidence": conf_val,
+                    "counted": tid in counter.counted_ids,
+                    "crop": _evidence.url(f"plate-{tid}"),
                     "timestamp": int(time.time() * 1000)
                 })
+            session_violations = _session_violations(plates_map)
+            events = _events_payload(counter, plates_map, src_fps)
 
             with _state_lock:
                 _latest_counts = counts
                 _latest_plates = current_plates
-                _latest_violations = all_violations
+                _latest_violations = session_violations
+                _latest_active_violations[:] = all_violations
+                _latest_events[:] = events
+                _latest_progress.clear()
+                _latest_progress.update({
+                    "frame": frame_idx + 1,
+                    "total_frames": total_frames,
+                    "video_time": round((frame_idx + 1) / src_fps, 2),
+                    "video_duration": round(total_frames / src_fps, 2) if total_frames else 0,
+                })
                 _latest_two_wheeler_statuses = two_wheeler_statuses
                 _latest_pedestrians = {
                     "total": pedestrian_summary.get("total", 0),
@@ -427,6 +515,8 @@ def _run_analysis(source, source_type: str) -> None:
                     counter=counter,
                     plate_boxes=plate_boxes_map,
                     violations=all_violations,
+                    helmet_statuses=(_helmet_checker.get_all_two_wheelers() if _helmet_checker else None),
+                    show_hud=False,
                     pedestrians={
                         "total": pedestrian_summary.get("total", 0),
                         "males": pedestrian_summary.get("males", 0),
@@ -471,6 +561,8 @@ def _run_analysis(source, source_type: str) -> None:
                     "plate": plate_str,
                     "vehicle_class": v_class,
                     "confidence": conf_val,
+                    "counted": tid in counter.counted_ids,
+                    "crop": _evidence.url(f"plate-{tid}"),
                     "timestamp": int(time.time() * 1000)
                 }
                 final_plates.append(p_obj)
@@ -526,10 +618,13 @@ def _run_analysis(source, source_type: str) -> None:
                     "verdict": verdict_disp,
                 })
                 if has_viol:
+                    role = "Rider" if "no_helmet" in r_h else "Pillion"
                     final_violations.append({
                         "track_id": tid,
-                        "plate": info.get("plate", "not detected"),
-                        "violation_type": "no_helmet_rider" if "no_helmet" in r_h else "no_helmet_pillion",
+                        "plate": (_ocr.get_plate(tid) if _ocr else None) or info.get("plate", "not detected"),
+                        "violation_type": "no_helmet_rider" if role == "Rider" else "no_helmet_pillion",
+                        "role": role,
+                        "crop": _evidence.url(f"viol-{tid}-{role.lower()}"),
                         "timestamp": info.get("timestamp", "")
                     })
 
@@ -587,7 +682,8 @@ def _run_analysis(source, source_type: str) -> None:
                     "violations": final_violations,
                     "two_wheeler_statuses": final_two_wheeler_statuses,
                     "pedestrians": pedestrian_totals,
-                    "per_vehicle": per_vehicle_rows
+                    "per_vehicle": per_vehicle_rows,
+                    "crossings": _events_payload(counter, all_detected_plates, src_fps, limit=500),
                 }
 
             print(
@@ -635,6 +731,14 @@ async def health():
         "ocr_available":    _ocr is not None,
         "analysis_running": running,
     }
+
+
+@app.get("/evidence/{key}.jpg")
+async def evidence(key: str):
+    data = _evidence.get(key)
+    if data is None:
+        raise HTTPException(status_code=404, detail="No evidence for this key")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.post("/upload", dependencies=[Depends(require_api_key)])
@@ -757,6 +861,9 @@ async def video_feed(websocket: WebSocket):
                 else:
                     plates = []
                 violations = list(_latest_violations)
+                active_violations = list(_latest_active_violations)
+                events     = list(_latest_events)
+                progress   = dict(_latest_progress)
                 two_wheeler_statuses = list(_latest_two_wheeler_statuses)
                 pedestrians = dict(_latest_pedestrians)
                 fps        = round(_latest_fps, 1)
@@ -772,9 +879,13 @@ async def video_feed(websocket: WebSocket):
                 "fps":        fps,
                 "counts":     counts,       # per-frame (live progress while processing)
                 "plates":     plates,       # all plates seen so far
-                "violations": violations,
+                "violations": violations,               # every violation this session
+                "active_violation_ids": sorted({v.get("track_id") for v in active_violations}),
                 "two_wheeler_statuses": two_wheeler_statuses,
                 "pedestrians": pedestrians,
+                "crossings":  events,                   # recent line crossings, newest first
+                "progress":   progress,
+                "line":       list(config.COUNTING_LINE_PCT),
                 "source":     src,
                 "running":    running,
                 "mode":       "live" if is_live_src else "video",
@@ -787,7 +898,7 @@ async def video_feed(websocket: WebSocket):
             if video_done and video_sum:
                 payload["video_summary"] = video_sum
 
-            await websocket.send_text(json.dumps(payload))
+            await websocket.send_text(json.dumps(payload, default=_json_default))
             await asyncio.sleep(0.02)
 
     except WebSocketDisconnect:

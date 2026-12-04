@@ -56,6 +56,8 @@ class TrafficCounter:
         self.B: Optional[np.ndarray] = None
         self.line_coords: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
         self.last_crossing_time: float = 0.0
+        # Ordered log of line crossings, used by the dashboard's live event feed.
+        self.events: List[Dict[str, object]] = []
 
     def _resolve_line_coords(self, width: int, height: int) -> None:
         self.frame_width = width
@@ -175,6 +177,12 @@ class TrafficCounter:
             self.counts[new_voted_class] = self.counts.get(new_voted_class, 0) + 1
             self.counts["total"] += 1
             self.last_crossing_time = time.time()
+            self.events.append({
+                "track_id": track_id,
+                "direction": direction,
+                "frame": self.frame_idx,
+                "wall_time": self.last_crossing_time,
+            })
             print(f"[TrafficCounter] Track {track_id} crossed ({direction})! Class={new_voted_class}. Total={self.counts['total']}")
 
     def _correct_class(self, track_id: int) -> None:
@@ -214,6 +222,18 @@ class TrafficCounter:
             merged.append((keep, tid))
         return merged
 
+    def recent_events(self, limit: int = 25) -> List[Dict[str, object]]:
+        """Newest-first crossings that are still counted (merged duplicates are dropped)."""
+        out: List[Dict[str, object]] = []
+        for ev in reversed(self.events):
+            tid = ev["track_id"]
+            if tid not in self.counted_ids:
+                continue
+            out.append({**ev, "vehicle_class": self.track_assigned_class.get(tid, "Others")})
+            if len(out) >= limit:
+                break
+        return out
+
     def was_crossing_recent(self) -> bool:
         return (time.time() - self.last_crossing_time) < 0.4
 
@@ -228,6 +248,7 @@ class TrafficCounter:
         self.track_directions.clear()
         self.track_age.clear()
         self.counted_frame.clear()
+        self.events.clear()
         self.frame_idx = 0
         self.counts = {cls: 0 for cls in self.target_classes}
         self.counts["total"] = 0

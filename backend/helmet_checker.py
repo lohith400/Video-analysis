@@ -284,6 +284,23 @@ class HelmetChecker:
                     all_v.append(item)
             return all_v
 
+    def get_all_violations(self) -> List[Dict[str, Any]]:
+        """Every violation seen this session, including vehicles that have left the frame."""
+        with self._lock:
+            out: List[Dict[str, Any]] = []
+            for item in self.all_time_violations.values():
+                out.extend(item if isinstance(item, list) else [item])
+            return out
+
+    def reset_session(self) -> None:
+        with self._lock:
+            self.active_violations.clear()
+            self.all_time_violations.clear()
+            self.violation_history.clear()
+            self.all_two_wheeler_statuses.clear()
+            self.attempts.clear()
+            self.pending_futures.clear()
+
     def cleanup_stale(self, active_track_ids: Set[int]) -> None:
         with self._lock:
             for tid in list(self.active_violations.keys()):
